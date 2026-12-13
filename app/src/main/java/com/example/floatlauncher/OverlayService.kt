@@ -11,10 +11,8 @@ import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.Rect
 import android.graphics.drawable.GradientDrawable
-import android.media.MediaPlayer
-import android.net.Uri
 import android.os.IBinder
-import android.provider.OpenableColumns
+import android.provider.Settings
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
@@ -32,16 +30,16 @@ class OverlayService : Service() {
     private var musicPanel: View? = null
     private var miniText: TextView? = null
     private var miniPlay: TextView? = null
-    private val songs = mutableListOf<Uri>()
-    private var index = 0
-    private var player: MediaPlayer? = null
     private val dp get() = resources.displayMetrics.density
+    private val listener: () -> Unit = { refreshMini() }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onCreate() {
         super.onCreate()
         wm = getSystemService(WINDOW_SERVICE) as WindowManager
+        MusicController.init(this)
+        MusicController.addListener(listener)
         val nm = getSystemService(NotificationManager::class.java)
         nm.createNotificationChannel(
             NotificationChannel("float", "Float Launcher", NotificationManager.IMPORTANCE_LOW))
@@ -50,20 +48,13 @@ class OverlayService : Service() {
             .setContentText("Gagang kanan: aplikasi, ikon kiri: lagu")
             .setSmallIcon(android.R.drawable.ic_menu_more)
             .build())
-        showHandle()
-        showMusicBubble()
+        if (Settings.canDrawOverlays(this)) {
+            showHandle()
+            showMusicBubble()
+        }
     }
 
-    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent?.action == "SONGS") {
-            val list = intent.getStringArrayListExtra("uris") ?: arrayListOf()
-            songs.clear()
-            list.forEach { songs.add(Uri.parse(it)) }
-            index = 0
-            playCurrent()
-        }
-        return START_STICKY
-    }
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int = START_STICKY
 
     private fun lp(
         w: Int, h: Int, outside: Boolean = false,
@@ -142,7 +133,7 @@ class OverlayService : Service() {
         startActivity(intent, opts.toBundle())
     }
 
-    // ---------- Pemutar lagu (kiri) ----------
+    // ---------- Kontrol lagu (kiri) ----------
     private val leftCenter = Gravity.START or Gravity.CENTER_VERTICAL
 
     private fun showMusicBubble() {
@@ -183,7 +174,7 @@ class OverlayService : Service() {
             background = rounded(Color.argb(235, 30, 30, 30), 14f)
         }
         val title = TextView(this).apply {
-            text = currentName()
+            text = MusicController.title()
             setTextColor(Color.WHITE)
             textSize = 14f
             maxLines = 2
@@ -194,11 +185,11 @@ class OverlayService : Service() {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
         }
-        row.addView(ctrl("◀◀") { prev() })
-        val play = ctrl(if (player?.isPlaying == true) "❚❚" else "▶") { toggle() }
+        row.addView(ctrl("◀◀") { MusicController.prev() })
+        val play = ctrl(if (MusicController.isPlaying()) "❚❚" else "▶") { MusicController.toggle() }
         miniPlay = play
         row.addView(play)
-        row.addView(ctrl("▶▶") { next() })
+        row.addView(ctrl("▶▶") { MusicController.next() })
         col.addView(title)
         col.addView(row)
         musicPanel = col
@@ -214,63 +205,14 @@ class OverlayService : Service() {
         if (musicBubble == null) showMusicBubble()
     }
 
-    private fun nameOf(uri: Uri): String = runCatching {
-        contentResolver.query(uri, null, null, null, null)?.use { c ->
-            if (c.moveToFirst()) c.getString(c.getColumnIndexOrThrow(OpenableColumns.DISPLAY_NAME)) else null
-        }
-    }.getOrNull() ?: "lagu"
-
-    private fun currentName() =
-        if (songs.isEmpty()) "Belum ada lagu.\nPilih lagu di aplikasi." else nameOf(songs[index])
-
     private fun refreshMini() {
-        miniText?.text = currentName()
-        miniPlay?.text = if (player?.isPlaying == true) "❚❚" else "▶"
-    }
-
-    private fun playCurrent() {
-        if (songs.isEmpty()) return
-        player?.release()
-        player = null
-        try {
-            player = MediaPlayer().apply {
-                setDataSource(this@OverlayService, songs[index])
-                setOnCompletionListener { next() }
-                prepare()
-                start()
-            }
-        } catch (e: Exception) {
-            player?.release()
-            player = null
-        }
-        refreshMini()
-    }
-
-    private fun toggle() {
-        val p = player
-        if (p == null) {
-            playCurrent()
-            return
-        }
-        if (p.isPlaying) p.pause() else p.start()
-        refreshMini()
-    }
-
-    private fun next() {
-        if (songs.isEmpty()) return
-        index = (index + 1) % songs.size
-        playCurrent()
-    }
-
-    private fun prev() {
-        if (songs.isEmpty()) return
-        index = (index - 1 + songs.size) % songs.size
-        playCurrent()
+        miniText?.text = MusicController.title()
+        miniPlay?.text = if (MusicController.isPlaying()) "❚❚" else "▶"
     }
 
     override fun onDestroy() {
-        player?.release()
-        player = null
+        MusicController.removeListener(listener)
+        MusicController.stop()
         hidePanel()
         musicPanel?.let { wm.removeView(it) }
         musicPanel = null
