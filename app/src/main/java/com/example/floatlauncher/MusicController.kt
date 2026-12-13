@@ -49,18 +49,25 @@ object MusicController {
         init(ctx)
         val c = appCtx ?: return
         index = ((i % songs.size) + songs.size) % songs.size
-        player?.release()
+        runCatching { player?.release() }
         player = null
         try {
-            player = MediaPlayer().apply {
-                setDataSource(c, songs[index])
-                setOnCompletionListener { next() }
-                prepare()
-                start()
+            val mp = MediaPlayer()
+            player = mp
+            mp.setDataSource(c, songs[index])
+            mp.setOnCompletionListener { next() }
+            mp.setOnPreparedListener {
+                runCatching { it.start() }
+                Streak.mark(c)
+                notifyChange()
             }
-            Streak.mark(c)
+            mp.setOnErrorListener { _, _, _ ->
+                notifyChange()
+                true
+            }
+            mp.prepareAsync()
         } catch (e: Exception) {
-            player?.release()
+            runCatching { player?.release() }
             player = null
         }
         notifyChange()
@@ -72,7 +79,7 @@ object MusicController {
             appCtx?.let { play(it) }
             return
         }
-        if (p.isPlaying) p.pause() else p.start()
+        runCatching { if (p.isPlaying) p.pause() else p.start() }
         notifyChange()
     }
 
@@ -106,7 +113,7 @@ object MusicController {
 
     fun stop() {
         cancelSleep()
-        player?.release()
+        runCatching { player?.release() }
         player = null
         notifyChange()
     }
