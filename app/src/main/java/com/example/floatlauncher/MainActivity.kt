@@ -243,20 +243,3 @@ class MainActivity : Activity() {
         MusicController.setSongs(this, uris)
     }
 }
-            for (n in 0 until clip.itemCount) uris.add(clip.getItemAt(n).uri.toString())
-        } else {
-            data.data?.let { uris.add(it.toString()) }
-        }
-        uris.forEach {
-            runCatching {
-                contentResolver.takePersistableUriPermission(
-                    Uri.parse(it), Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            }
-        }
-        startForegroundService(Intent(this, OverlayService::class.java).apply {
-            action = "SONGS"
-            putStringArrayListExtra("uris", uris)
-        })
-        Toast.makeText(this, "Lagu dimainkan. Ketuk ikon ♪ di kiri layar", Toast.LENGTH_LONG).show()
-    }
-}
