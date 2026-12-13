@@ -12,7 +12,9 @@ import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
 import android.view.Gravity
-import android.widget.Button
+import android.view.View
+import android.view.animation.DecelerateInterpolator
+import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.SeekBar
@@ -21,14 +23,31 @@ import android.widget.Toast
 
 class MainActivity : Activity() {
     private val ui = Handler(Looper.getMainLooper())
-    private lateinit var title: TextView
-    private lateinit var seek: SeekBar
-    private lateinit var time: TextView
-    private lateinit var playBtn: Button
-    private lateinit var sleepInfo: TextView
+    private lateinit var homeView: ScrollView
+    private lateinit var playerView: LinearLayout
     private lateinit var streakText: TextView
     private lateinit var listBox: LinearLayout
+    private lateinit var sleepInfo: TextView
+    private lateinit var miniBar: LinearLayout
+    private lateinit var miniArt: TextView
+    private lateinit var miniTitle: TextView
+    private lateinit var miniPlay: IconView
+    private lateinit var pTitle: TextView
+    private lateinit var pSeek: SeekBar
+    private lateinit var pTime: TextView
+    private lateinit var pPlay: IconView
+    private lateinit var pHeart: IconView
+    private lateinit var pArt: FrameLayout
+    private lateinit var navHome: IconView
+    private lateinit var navMusic: IconView
+    private var onPlayer = false
     private var dragging = false
+
+    private val palettes = listOf(
+        "#C8672B" to "#4A2410", "#3F6FD9" to "#14214A", "#2E9B6B" to "#0E3B2A",
+        "#B8439B" to "#3E1536", "#7A55D6" to "#251A52", "#D6A12E" to "#4A3310"
+    )
+
     private val listener: () -> Unit = { runOnUiThread { refresh() } }
     private val tick = object : Runnable {
         override fun run() {
@@ -39,10 +58,21 @@ class MainActivity : Activity() {
 
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
 
-    private fun card(c1: String, c2: String) = GradientDrawable(
-        GradientDrawable.Orientation.TL_BR,
-        intArrayOf(Color.parseColor(c1), Color.parseColor(c2))
-    ).apply { cornerRadius = dp(20).toFloat() }
+    private fun grad(
+        c1: String, c2: String, r: Int = 0,
+        o: GradientDrawable.Orientation = GradientDrawable.Orientation.TOP_BOTTOM
+    ) = GradientDrawable(o, intArrayOf(Color.parseColor(c1), Color.parseColor(c2)))
+        .apply { cornerRadius = dp(r).toFloat() }
+
+    private fun lighten(hex: String, f: Float): String {
+        val c = Color.parseColor(hex)
+        val r = (Color.red(c) + (255 - Color.red(c)) * f).toInt()
+        val g = (Color.green(c) + (255 - Color.green(c)) * f).toInt()
+        val b = (Color.blue(c) + (255 - Color.blue(c)) * f).toInt()
+        return String.format("#%02X%02X%02X", r, g, b)
+    }
+
+    private fun palOf(i: Int) = palettes[((i % palettes.size) + palettes.size) % palettes.size]
 
     private fun label(t: String, size: Float, bold: Boolean = false) = TextView(this).apply {
         text = t
@@ -51,44 +81,160 @@ class MainActivity : Activity() {
         if (bold) setTypeface(typeface, Typeface.BOLD)
     }
 
+    private fun chip(t: String, onClick: () -> Unit) = TextView(this).apply {
+        text = t
+        textSize = 13f
+        setTextColor(Color.WHITE)
+        gravity = Gravity.CENTER
+        setPadding(dp(14), dp(10), dp(14), dp(10))
+        background = GradientDrawable().apply {
+            setColor(Color.parseColor("#26FFFFFF"))
+            cornerRadius = dp(18).toFloat()
+            setStroke(dp(1), Color.parseColor("#33FFFFFF"))
+        }
+        setOnClickListener { onClick() }
+    }
+
     private fun lpTop(top: Int) = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(top) }
 
     private fun fmt(ms: Int) = "%d:%02d".format(ms / 60000, ms / 1000 % 60)
 
+    private fun favPrefs() = getSharedPreferences("fav", MODE_PRIVATE)
+
+    private fun glassCircle() = GradientDrawable().apply {
+        shape = GradientDrawable.OVAL
+        setColor(Color.parseColor("#33FFFFFF"))
+        setStroke(dp(1), Color.parseColor("#44FFFFFF"))
+    }
+
+    private fun fade(show: View, hide: View) {
+        show.animate().cancel()
+        hide.animate().cancel()
+        show.alpha = 0f
+        show.visibility = View.VISIBLE
+        show.animate().alpha(1f).setDuration(240).setInterpolator(DecelerateInterpolator()).start()
+        hide.animate().alpha(0f).setDuration(160).withEndAction { hide.visibility = View.GONE }.start()
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         MusicController.init(this)
-        val scroll = ScrollView(this).apply { setBackgroundColor(Color.parseColor("#0F1318")) }
-        val root = LinearLayout(this).apply {
+        val frame = FrameLayout(this).apply {
+            background = GradientDrawable(
+                GradientDrawable.Orientation.TOP_BOTTOM,
+                intArrayOf(Color.parseColor("#161E2B"), Color.parseColor("#0B0E12"))
+            )
+        }
+
+        // ---------- BERANDA ----------
+        homeView = ScrollView(this).apply { isVerticalScrollBarEnabled = false }
+        val home = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(20), dp(36), dp(20), dp(28))
+            setPadding(dp(20), dp(40), dp(20), dp(200))
         }
-        scroll.addView(root)
+        homeView.addView(home)
+        home.addView(label("Beranda", 30f, true))
 
-        root.addView(label("Pemutar Musik", 26f, true))
-        streakText = label("", 16f).apply {
-            setPadding(dp(16), dp(14), dp(16), dp(14))
-            background = card("#2A1E14", "#1A1410")
+        val streakRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(16), dp(12), dp(16), dp(12))
+            background = grad("#3A2412", "#1B120B", 18)
         }
-        root.addView(streakText, lpTop(12))
+        streakRow.addView(IconView(this, Ic.BOLT, Cine.AMBER), LinearLayout.LayoutParams(dp(24), dp(24)))
+        streakText = label("", 15f).apply { setPadding(dp(10), 0, 0, 0) }
+        streakRow.addView(streakText)
+        home.addView(streakRow, lpTop(14))
 
-        val now = LinearLayout(this).apply {
+        val mixRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        mixRow.addView(label("Mix lagu", 20f, true), LinearLayout.LayoutParams(0, -2, 1f))
+        mixRow.addView(chip("+ Pilih lagu") { pickSongs() })
+        home.addView(mixRow, lpTop(24))
+        listBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        home.addView(listBox, lpTop(6))
+
+        val sleepHead = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        sleepHead.addView(IconView(this, Ic.TIMER, Cine.VIOLET), LinearLayout.LayoutParams(dp(22), dp(22)))
+        sleepHead.addView(label("Timer tidur", 20f, true).apply { setPadding(dp(8), 0, 0, 0) })
+        home.addView(sleepHead, lpTop(26))
+        val sr = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        listOf(15, 30, 60).forEach { m ->
+            sr.addView(chip("$m mnt") { MusicController.startSleep(m) },
+                LinearLayout.LayoutParams(0, -2, 1f).apply { setMargins(0, 0, dp(8), 0) })
+        }
+        sr.addView(chip("Batal") { MusicController.cancelSleep() }, LinearLayout.LayoutParams(0, -2, 1f))
+        home.addView(sr, lpTop(10))
+        sleepInfo = label("", 13f).apply { alpha = 0.7f }
+        home.addView(sleepInfo, lpTop(8))
+
+        val panelHead = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        panelHead.addView(IconView(this, Ic.APPS, Cine.TEAL), LinearLayout.LayoutParams(dp(22), dp(22)))
+        panelHead.addView(label("Panel melayang", 20f, true).apply { setPadding(dp(8), 0, 0, 0) })
+        home.addView(panelHead, lpTop(26))
+        home.addView(label("Gelembung di tepi layar: buka aplikasi lain. Pulau di atas: lagu, kamera, notifikasi.", 13f)
+            .apply { alpha = 0.7f }, lpTop(6))
+        val pr = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        pr.addView(chip("Aktifkan panel") { startPanel() },
+            LinearLayout.LayoutParams(0, -2, 1f).apply { setMargins(0, 0, dp(8), 0) })
+        pr.addView(chip("Matikan panel") {
+            stopService(Intent(this@MainActivity, OverlayService::class.java))
+        }, LinearLayout.LayoutParams(0, -2, 1f))
+        home.addView(pr, lpTop(10))
+        frame.addView(homeView, FrameLayout.LayoutParams(-1, -1))
+
+        // ---------- PEMUTAR PENUH ----------
+        playerView = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
-            setPadding(dp(16), dp(20), dp(16), dp(16))
-            background = card("#3A4A63", "#1B2330")
+            setPadding(dp(28), dp(44), dp(28), dp(120))
+            visibility = View.GONE
         }
-        val art = label("♪", 56f).apply {
-            gravity = Gravity.CENTER
-            background = card("#E58A3A", "#8A4A1E")
+        val backRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(6), dp(16), dp(6))
+            setOnClickListener { showHome() }
         }
-        now.addView(art, LinearLayout.LayoutParams(dp(150), dp(150)))
-        title = label("Belum ada lagu", 18f, true).apply {
-            gravity = Gravity.CENTER
-            maxLines = 2
+        backRow.addView(IconView(this, Ic.BACK, Cine.WHITE), LinearLayout.LayoutParams(dp(22), dp(22)))
+        backRow.addView(label("Lagu sekarang", 14f).apply {
+            alpha = 0.8f
+            setPadding(dp(6), 0, 0, 0)
+        })
+        playerView.addView(backRow, LinearLayout.LayoutParams(-2, -2).apply { gravity = Gravity.START })
+
+        val side = minOf(resources.displayMetrics.widthPixels - dp(56), dp(320))
+        pArt = FrameLayout(this)
+        pArt.addView(View(this).apply {
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(Color.argb(60, 255, 255, 255))
+            }
+        }, FrameLayout.LayoutParams(dp(110), dp(110), Gravity.BOTTOM or Gravity.END).apply {
+            setMargins(0, 0, dp(36), dp(36))
+        })
+        playerView.addView(pArt, LinearLayout.LayoutParams(side, side).apply { topMargin = dp(24) })
+
+        val titleRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
         }
-        now.addView(title, lpTop(14))
-        seek = SeekBar(this).apply {
+        pTitle = label("Belum ada lagu", 22f, true).apply { maxLines = 2 }
+        titleRow.addView(pTitle, LinearLayout.LayoutParams(0, -2, 1f))
+        pHeart = IconView(this, Ic.HEART, Cine.WHITE, 6).apply { setOnClickListener { toggleFav() } }
+        titleRow.addView(pHeart, LinearLayout.LayoutParams(dp(40), dp(40)))
+        playerView.addView(titleRow, lpTop(24))
+        playerView.addView(label("Lagu dari HP", 13f).apply { alpha = 0.7f }, LinearLayout.LayoutParams(-1, -2))
+
+        pSeek = SeekBar(this).apply {
             setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                 override fun onProgressChanged(s: SeekBar?, p: Int, fromUser: Boolean) {}
                 override fun onStartTrackingTouch(s: SeekBar?) { dragging = true }
@@ -98,66 +244,83 @@ class MainActivity : Activity() {
                 }
             })
         }
-        now.addView(seek, lpTop(10))
-        time = label("0:00 / 0:00", 12f).apply { gravity = Gravity.CENTER }
-        now.addView(time)
-        val row = LinearLayout(this).apply {
+        playerView.addView(pSeek, lpTop(18))
+        pTime = label("0:00 / 0:00", 12f).apply { alpha = 0.7f }
+        playerView.addView(pTime)
+
+        val ctrl = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
         }
-        row.addView(Button(this).apply {
-            text = "◀◀"
+        ctrl.addView(IconView(this, Ic.PREV, Cine.WHITE, 12).apply {
             setOnClickListener { MusicController.prev() }
-        })
-        playBtn = Button(this).apply {
-            text = "▶"
+        }, LinearLayout.LayoutParams(dp(52), dp(52)))
+        pPlay = IconView(this, Ic.PLAY, Cine.WHITE, 22).apply {
+            background = glassCircle()
             setOnClickListener { MusicController.toggle() }
         }
-        row.addView(playBtn)
-        row.addView(Button(this).apply {
-            text = "▶▶"
-            setOnClickListener { MusicController.next() }
+        ctrl.addView(pPlay, LinearLayout.LayoutParams(dp(78), dp(78)).apply {
+            setMargins(dp(20), 0, dp(20), 0)
         })
-        now.addView(row, lpTop(8))
-        root.addView(now, lpTop(16))
+        ctrl.addView(IconView(this, Ic.NEXT, Cine.WHITE, 12).apply {
+            setOnClickListener { MusicController.next() }
+        }, LinearLayout.LayoutParams(dp(52), dp(52)))
+        playerView.addView(ctrl, lpTop(18))
+        frame.addView(playerView, FrameLayout.LayoutParams(-1, -1))
 
-        root.addView(label("Timer tidur", 18f, true), lpTop(22))
-        val sr = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        listOf(15, 30, 60).forEach { m ->
-            sr.addView(Button(this).apply {
-                text = "$m mnt"
-                setOnClickListener { MusicController.startSleep(m) }
-            }, LinearLayout.LayoutParams(0, -2, 1f))
+        // ---------- MINI PLAYER ----------
+        miniBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#E61C232D"))
+                cornerRadius = dp(28).toFloat()
+                setStroke(dp(1), Color.parseColor("#33FFFFFF"))
+            }
+            visibility = View.GONE
+            setOnClickListener { showPlayer() }
         }
-        sr.addView(Button(this).apply {
-            text = "Batal"
-            setOnClickListener { MusicController.cancelSleep() }
-        }, LinearLayout.LayoutParams(0, -2, 1f))
-        root.addView(sr)
-        sleepInfo = label("", 14f)
-        root.addView(sleepInfo)
+        miniArt = label("", 18f).apply { gravity = Gravity.CENTER }
+        miniBar.addView(miniArt, LinearLayout.LayoutParams(dp(44), dp(44)))
+        miniTitle = label("", 14f).apply {
+            maxLines = 1
+            setPadding(dp(12), 0, dp(8), 0)
+        }
+        miniBar.addView(miniTitle, LinearLayout.LayoutParams(0, -2, 1f))
+        miniPlay = IconView(this, Ic.PLAY, Cine.WHITE, 10).apply {
+            setOnClickListener { MusicController.toggle() }
+        }
+        miniBar.addView(miniPlay, LinearLayout.LayoutParams(dp(44), dp(44)))
+        miniBar.addView(IconView(this, Ic.NEXT, Cine.WHITE, 10).apply {
+            setOnClickListener { MusicController.next() }
+        }, LinearLayout.LayoutParams(dp(44), dp(44)))
+        frame.addView(miniBar, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM).apply {
+            setMargins(dp(14), 0, dp(14), dp(92))
+        })
 
-        root.addView(Button(this).apply {
-            text = "Pilih lagu dari HP"
-            setOnClickListener { pickSongs() }
-        }, lpTop(22))
-        listBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        root.addView(listBox, lpTop(8))
+        // ---------- NAVIGASI KACA ----------
+        val nav = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            setPadding(dp(10), 0, dp(10), 0)
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#E6161C26"))
+                cornerRadius = dp(30).toFloat()
+                setStroke(dp(1), Color.parseColor("#33FFFFFF"))
+            }
+        }
+        navHome = IconView(this, Ic.HOME, Cine.VIOLET, 18).apply { setOnClickListener { showHome() } }
+        navMusic = IconView(this, Ic.MUSIC, Cine.WHITE, 18).apply { setOnClickListener { showPlayer() } }
+        val navApps = IconView(this, Ic.APPS, Cine.TEAL, 18).apply { setOnClickListener { startPanel() } }
+        nav.addView(navHome, LinearLayout.LayoutParams(dp(64), dp(60)))
+        nav.addView(navMusic, LinearLayout.LayoutParams(dp(64), dp(60)))
+        nav.addView(navApps, LinearLayout.LayoutParams(dp(64), dp(60)))
+        frame.addView(nav, FrameLayout.LayoutParams(-2, dp(60), Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply {
+            bottomMargin = dp(18)
+        })
 
-        root.addView(label("Panel melayang", 18f, true), lpTop(22))
-        root.addView(label("Gagang kanan: buka aplikasi lain. Ikon ♪ kiri: kontrol lagu.", 13f))
-        val pr = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        pr.addView(Button(this).apply {
-            text = "Aktifkan panel"
-            setOnClickListener { startPanel() }
-        }, LinearLayout.LayoutParams(0, -2, 1f))
-        pr.addView(Button(this).apply {
-            text = "Matikan panel"
-            setOnClickListener { stopService(Intent(this@MainActivity, OverlayService::class.java)) }
-        }, LinearLayout.LayoutParams(0, -2, 1f))
-        root.addView(pr)
-
-        setContentView(scroll)
+        setContentView(frame)
         if (Build.VERSION.SDK_INT >= 33) {
             requestPermissions(arrayOf("android.permission.POST_NOTIFICATIONS"), 1)
         }
@@ -176,30 +339,90 @@ class MainActivity : Activity() {
         ui.removeCallbacks(tick)
     }
 
+    @Deprecated("Deprecated in Java")
+    override fun onBackPressed() {
+        if (onPlayer) showHome() else super.onBackPressed()
+    }
+
+    private fun showPlayer() {
+        if (onPlayer) return
+        onPlayer = true
+        fade(playerView, homeView)
+        refresh()
+    }
+
+    private fun showHome() {
+        if (!onPlayer) return
+        onPlayer = false
+        fade(homeView, playerView)
+        refresh()
+    }
+
+    private fun toggleFav() {
+        val key = MusicController.title()
+        val sp = favPrefs()
+        sp.edit().putBoolean(key, !sp.getBoolean(key, false)).apply()
+        refresh()
+    }
+
     private fun refresh() {
         val c = MusicController
-        title.text = c.title()
-        playBtn.text = if (c.isPlaying()) "❚❚" else "▶"
+        val (c1, c2) = palOf(c.index)
+        val t = c.title()
+        val playing = c.isPlaying()
+
+        navHome.setPalette(if (onPlayer) Cine.WHITE else Cine.VIOLET)
+        navMusic.setPalette(if (onPlayer) Cine.VIOLET else Cine.WHITE)
+
+        streakText.text = "${Streak.count(this)} hari beruntun"
         val left = c.sleepLeftMin()
         sleepInfo.text = if (left > 0) "Musik berhenti dalam $left menit" else "Timer tidur mati"
-        streakText.text = "🔥 ${Streak.count(this)} hari beruntun"
         listBox.removeAllViews()
         c.names.forEachIndexed { i, n ->
-            listBox.addView(label("${i + 1}. $n", 15f).apply {
-                setPadding(dp(12), dp(12), dp(12), dp(12))
-                if (i == c.index) setBackgroundColor(Color.parseColor("#26334A"))
+            val (a1, a2) = palOf(i)
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(10), dp(10), dp(10), dp(10))
+                if (i == c.index) background = grad("#26334A", "#1E2838", 14)
                 setOnClickListener { c.play(this@MainActivity, i) }
-            }, lpTop(2))
+            }
+            row.addView(label(n.take(1).uppercase(), 18f, true).apply {
+                gravity = Gravity.CENTER
+                background = grad(a1, a2, 12, GradientDrawable.Orientation.TL_BR)
+            }, LinearLayout.LayoutParams(dp(46), dp(46)))
+            val col = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(12), 0, 0, 0)
+            }
+            col.addView(label(n, 15f, true).apply { maxLines = 1 })
+            col.addView(label("Lagu ke-${i + 1}", 12f).apply { alpha = 0.6f })
+            row.addView(col, LinearLayout.LayoutParams(0, -2, 1f))
+            listBox.addView(row, lpTop(4))
         }
+
+        miniBar.visibility =
+            if (!onPlayer && c.songs.isNotEmpty()) View.VISIBLE else View.GONE
+        miniTitle.text = t
+        miniPlay.icon = if (playing) Ic.PAUSE else Ic.PLAY
+        miniArt.background = grad(c1, c2, 12, GradientDrawable.Orientation.TL_BR)
+
+        playerView.background = grad(c1, "#0F1318")
+        pArt.background = grad(lighten(c1, 0.35f), c1, 28, GradientDrawable.Orientation.TL_BR)
+        pTitle.text = t
+        val fav = favPrefs().getBoolean(t, false)
+        pHeart.filled = fav
+        pHeart.setPalette(if (fav) Cine.PINK else Cine.WHITE)
+        pPlay.icon = if (playing) Ic.PAUSE else Ic.PLAY
         updateProgress()
     }
 
     private fun updateProgress() {
         val d = MusicController.duration()
         val p = MusicController.position()
-        seek.max = if (d > 0) d else 1
-        if (!dragging) seek.progress = p
-        time.text = "${fmt(p)} / ${fmt(d)}"
+        pSeek.max = if (d > 0) d else 1
+        if (!dragging) pSeek.progress = p
+        pTime.text = "${fmt(p)} / ${fmt(d)}"
     }
 
     private fun startPanel() {
