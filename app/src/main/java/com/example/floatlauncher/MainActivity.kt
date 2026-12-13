@@ -14,6 +14,7 @@ import android.provider.Settings
 import android.view.Gravity
 import android.view.View
 import android.view.animation.DecelerateInterpolator
+import android.view.animation.OvershootInterpolator
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ScrollView
@@ -42,6 +43,9 @@ class MainActivity : Activity() {
     private lateinit var navMusic: IconView
     private var onPlayer = false
     private var dragging = false
+    private var lastIndex = -1
+    private var lastCount = -1
+    private val resetters = mutableListOf<() -> Unit>()
 
     private val palettes = listOf(
         "#C8672B" to "#4A2410", "#3F6FD9" to "#14214A", "#2E9B6B" to "#0E3B2A",
@@ -57,6 +61,11 @@ class MainActivity : Activity() {
     }
 
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
+
+    private fun <T : View> T.fx(): T {
+        pressFx()
+        return this
+    }
 
     private fun grad(
         c1: String, c2: String, r: Int = 0,
@@ -93,6 +102,7 @@ class MainActivity : Activity() {
             setStroke(dp(1), Color.parseColor("#33FFFFFF"))
         }
         setOnClickListener { onClick() }
+        pressFx()
     }
 
     private fun lpTop(top: Int) = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(top) }
@@ -111,9 +121,47 @@ class MainActivity : Activity() {
         show.animate().cancel()
         hide.animate().cancel()
         show.alpha = 0f
+        show.translationY = dp(16).toFloat()
         show.visibility = View.VISIBLE
-        show.animate().alpha(1f).setDuration(240).setInterpolator(DecelerateInterpolator()).start()
-        hide.animate().alpha(0f).setDuration(160).withEndAction { hide.visibility = View.GONE }.start()
+        show.animate().alpha(1f).translationY(0f).setDuration(320)
+            .setInterpolator(DecelerateInterpolator(1.5f)).start()
+        hide.animate().alpha(0f).setDuration(180).withEndAction { hide.visibility = View.GONE }.start()
+    }
+
+    /** Slider pengaturan pulau (posisi/ukuran pil), tersimpan dan langsung diterapkan. */
+    private fun slider(title: String, key: String, minV: Int, maxV: Int, def: Int): LinearLayout {
+        val sp = getSharedPreferences("island", MODE_PRIVATE)
+        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val valueText = label("${sp.getInt(key, def)} dp", 12f).apply { alpha = 0.7f }
+        val head = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        head.addView(label(title, 14f), LinearLayout.LayoutParams(0, -2, 1f))
+        head.addView(valueText)
+        val sb = SeekBar(this)
+        sb.max = maxV - minV
+        sb.progress = sp.getInt(key, def) - minV
+        sb.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(s: SeekBar?, p: Int, fromUser: Boolean) {
+                val v = p + minV
+                valueText.text = "$v dp"
+                if (fromUser) {
+                    sp.edit().putInt(key, v).apply()
+                    OverlayService.instance?.applyIslandSettings()
+                }
+            }
+            override fun onStartTrackingTouch(s: SeekBar?) {}
+            override fun onStopTrackingTouch(s: SeekBar?) {}
+        })
+        resetters.add {
+            sp.edit().putInt(key, def).apply()
+            sb.progress = def - minV
+            valueText.text = "$def dp"
+        }
+        box.addView(head)
+        box.addView(sb)
+        return box
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -189,6 +237,24 @@ class MainActivity : Activity() {
             stopService(Intent(this@MainActivity, OverlayService::class.java))
         }, LinearLayout.LayoutParams(0, -2, 1f))
         home.addView(pr, lpTop(10))
+
+        val setHead = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        setHead.addView(IconView(this, Ic.GRID, Cine.AMBER), LinearLayout.LayoutParams(dp(22), dp(22)))
+        setHead.addView(label("Pengaturan pulau", 20f, true).apply { setPadding(dp(8), 0, 0, 0) })
+        home.addView(setHead, lpTop(26))
+        home.addView(label("Geser sampai pil hitam pas menutupi kamera depan HP-mu.", 13f)
+            .apply { alpha = 0.7f }, lpTop(6))
+        home.addView(slider("Vertikal (naik/turun)", "y", 0, 48, 8), lpTop(10))
+        home.addView(slider("Horizontal (kiri/kanan)", "x", -80, 80, 0), lpTop(4))
+        home.addView(slider("Lebar", "w", 100, 260, 150), lpTop(4))
+        home.addView(slider("Tinggi", "h", 28, 52, 34), lpTop(4))
+        home.addView(chip("Atur ulang posisi") {
+            resetters.forEach { it() }
+            OverlayService.instance?.applyIslandSettings()
+        }, lpTop(12))
         frame.addView(homeView, FrameLayout.LayoutParams(-1, -1))
 
         // ---------- PEMUTAR PENUH ----------
@@ -229,7 +295,9 @@ class MainActivity : Activity() {
         }
         pTitle = label("Belum ada lagu", 22f, true).apply { maxLines = 2 }
         titleRow.addView(pTitle, LinearLayout.LayoutParams(0, -2, 1f))
-        pHeart = IconView(this, Ic.HEART, Cine.WHITE, 6).apply { setOnClickListener { toggleFav() } }
+        pHeart = IconView(this, Ic.HEART, Cine.WHITE, 6).apply {
+            setOnClickListener { toggleFav() }
+        }.fx()
         titleRow.addView(pHeart, LinearLayout.LayoutParams(dp(40), dp(40)))
         playerView.addView(titleRow, lpTop(24))
         playerView.addView(label("Lagu dari HP", 13f).apply { alpha = 0.7f }, LinearLayout.LayoutParams(-1, -2))
@@ -254,17 +322,17 @@ class MainActivity : Activity() {
         }
         ctrl.addView(IconView(this, Ic.PREV, Cine.WHITE, 12).apply {
             setOnClickListener { MusicController.prev() }
-        }, LinearLayout.LayoutParams(dp(52), dp(52)))
+        }.fx(), LinearLayout.LayoutParams(dp(52), dp(52)))
         pPlay = IconView(this, Ic.PLAY, Cine.WHITE, 22).apply {
             background = glassCircle()
             setOnClickListener { MusicController.toggle() }
-        }
+        }.fx()
         ctrl.addView(pPlay, LinearLayout.LayoutParams(dp(78), dp(78)).apply {
             setMargins(dp(20), 0, dp(20), 0)
         })
         ctrl.addView(IconView(this, Ic.NEXT, Cine.WHITE, 12).apply {
             setOnClickListener { MusicController.next() }
-        }, LinearLayout.LayoutParams(dp(52), dp(52)))
+        }.fx(), LinearLayout.LayoutParams(dp(52), dp(52)))
         playerView.addView(ctrl, lpTop(18))
         frame.addView(playerView, FrameLayout.LayoutParams(-1, -1))
 
@@ -290,11 +358,11 @@ class MainActivity : Activity() {
         miniBar.addView(miniTitle, LinearLayout.LayoutParams(0, -2, 1f))
         miniPlay = IconView(this, Ic.PLAY, Cine.WHITE, 10).apply {
             setOnClickListener { MusicController.toggle() }
-        }
+        }.fx()
         miniBar.addView(miniPlay, LinearLayout.LayoutParams(dp(44), dp(44)))
         miniBar.addView(IconView(this, Ic.NEXT, Cine.WHITE, 10).apply {
             setOnClickListener { MusicController.next() }
-        }, LinearLayout.LayoutParams(dp(44), dp(44)))
+        }.fx(), LinearLayout.LayoutParams(dp(44), dp(44)))
         frame.addView(miniBar, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM).apply {
             setMargins(dp(14), 0, dp(14), dp(92))
         })
@@ -310,9 +378,15 @@ class MainActivity : Activity() {
                 setStroke(dp(1), Color.parseColor("#33FFFFFF"))
             }
         }
-        navHome = IconView(this, Ic.HOME, Cine.VIOLET, 18).apply { setOnClickListener { showHome() } }
-        navMusic = IconView(this, Ic.MUSIC, Cine.WHITE, 18).apply { setOnClickListener { showPlayer() } }
-        val navApps = IconView(this, Ic.APPS, Cine.TEAL, 18).apply { setOnClickListener { startPanel() } }
+        navHome = IconView(this, Ic.HOME, Cine.VIOLET, 18).apply {
+            setOnClickListener { showHome() }
+        }.fx()
+        navMusic = IconView(this, Ic.MUSIC, Cine.WHITE, 18).apply {
+            setOnClickListener { showPlayer() }
+        }.fx()
+        val navApps = IconView(this, Ic.APPS, Cine.TEAL, 18).apply {
+            setOnClickListener { startPanel() }
+        }.fx()
         nav.addView(navHome, LinearLayout.LayoutParams(dp(64), dp(60)))
         nav.addView(navMusic, LinearLayout.LayoutParams(dp(64), dp(60)))
         nav.addView(navApps, LinearLayout.LayoutParams(dp(64), dp(60)))
@@ -363,6 +437,11 @@ class MainActivity : Activity() {
         val sp = favPrefs()
         sp.edit().putBoolean(key, !sp.getBoolean(key, false)).apply()
         refresh()
+        pHeart.animate().cancel()
+        pHeart.scaleX = 0.6f
+        pHeart.scaleY = 0.6f
+        pHeart.animate().scaleX(1f).scaleY(1f).setDuration(420)
+            .setInterpolator(OvershootInterpolator(3f)).start()
     }
 
     private fun refresh() {
@@ -377,6 +456,9 @@ class MainActivity : Activity() {
         streakText.text = "${Streak.count(this)} hari beruntun"
         val left = c.sleepLeftMin()
         sleepInfo.text = if (left > 0) "Musik berhenti dalam $left menit" else "Timer tidur mati"
+
+        val animateList = c.names.size != lastCount
+        lastCount = c.names.size
         listBox.removeAllViews()
         c.names.forEachIndexed { i, n ->
             val (a1, a2) = palOf(i)
@@ -386,6 +468,7 @@ class MainActivity : Activity() {
                 setPadding(dp(10), dp(10), dp(10), dp(10))
                 if (i == c.index) background = grad("#26334A", "#1E2838", 14)
                 setOnClickListener { c.play(this@MainActivity, i) }
+                pressFx()
             }
             row.addView(label(n.take(1).uppercase(), 18f, true).apply {
                 gravity = Gravity.CENTER
@@ -399,10 +482,29 @@ class MainActivity : Activity() {
             col.addView(label("Lagu ke-${i + 1}", 12f).apply { alpha = 0.6f })
             row.addView(col, LinearLayout.LayoutParams(0, -2, 1f))
             listBox.addView(row, lpTop(4))
+            if (animateList) {
+                row.alpha = 0f
+                row.translationY = dp(14).toFloat()
+                row.animate().alpha(1f).translationY(0f).setStartDelay(i * 45L).setDuration(320)
+                    .setInterpolator(DecelerateInterpolator(1.5f)).start()
+            }
         }
 
-        miniBar.visibility =
-            if (!onPlayer && c.songs.isNotEmpty()) View.VISIBLE else View.GONE
+        val showMini = !onPlayer && c.songs.isNotEmpty()
+        if (showMini && miniBar.visibility != View.VISIBLE) {
+            miniBar.animate().cancel()
+            miniBar.alpha = 0f
+            miniBar.translationY = dp(30).toFloat()
+            miniBar.visibility = View.VISIBLE
+            miniBar.animate().alpha(1f).translationY(0f).setDuration(380)
+                .setInterpolator(OvershootInterpolator(1.1f)).start()
+        } else if (!showMini && miniBar.visibility == View.VISIBLE) {
+            miniBar.animate().cancel()
+            miniBar.animate().alpha(0f).translationY(dp(30).toFloat()).setDuration(180)
+                .withEndAction {
+                    if (onPlayer || MusicController.songs.isEmpty()) miniBar.visibility = View.GONE
+                }.start()
+        }
         miniTitle.text = t
         miniPlay.icon = if (playing) Ic.PAUSE else Ic.PLAY
         miniArt.background = grad(c1, c2, 12, GradientDrawable.Orientation.TL_BR)
@@ -414,6 +516,20 @@ class MainActivity : Activity() {
         pHeart.filled = fav
         pHeart.setPalette(if (fav) Cine.PINK else Cine.WHITE)
         pPlay.icon = if (playing) Ic.PAUSE else Ic.PLAY
+
+        if (c.index != lastIndex) {
+            if (lastIndex != -1) {
+                pArt.animate().cancel()
+                pArt.scaleX = 0.92f
+                pArt.scaleY = 0.92f
+                pArt.animate().scaleX(1f).scaleY(1f).setDuration(520)
+                    .setInterpolator(OvershootInterpolator(2f)).start()
+                pTitle.animate().cancel()
+                pTitle.alpha = 0f
+                pTitle.animate().alpha(1f).setDuration(360).start()
+            }
+            lastIndex = c.index
+        }
         updateProgress()
     }
 
@@ -432,7 +548,7 @@ class MainActivity : Activity() {
                 Uri.parse("package:$packageName")))
             return
         }
-        startForegroundService(Intent(this, OverlayService::class.java))
+        startForegroundService(Intent(this, OverlayService::class.java).setAction("SHOW_ORBIT"))
         moveTaskToBack(true)
     }
 
