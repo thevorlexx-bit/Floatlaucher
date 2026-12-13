@@ -1,5 +1,6 @@
 package com.example.floatlauncher
 
+import android.animation.ValueAnimator
 import android.app.ActivityOptions
 import android.app.Notification
 import android.app.NotificationChannel
@@ -21,16 +22,26 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.provider.Settings
+import android.text.Editable
 import android.text.TextUtils
+import android.text.TextWatcher
 import android.view.Gravity
+import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewOutlineProvider
 import android.view.WindowManager
+import android.view.animation.AccelerateInterpolator
+import android.view.animation.DecelerateInterpolator
+import android.view.animation.OvershootInterpolator
+import android.widget.EditText
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
+import kotlin.math.abs
+
+private class AppItem(val pkg: String, val label: String, val icon: Drawable)
 
 class OverlayService : Service() {
     companion object {
@@ -38,8 +49,15 @@ class OverlayService : Service() {
     }
 
     private lateinit var wm: WindowManager
-    private var handle: View? = null
-    private var panel: View? = null
+    private var destroyed = false
+
+    // gelembung Orbit
+    private var orbit: LinearLayout? = null
+    private var orbitParams: WindowManager.LayoutParams? = null
+    private var orbitPanel: View? = null
+    private val recents = mutableListOf<String>()
+
+    // pulau dinamis
     private var islandSmall: View? = null
     private var islandBig: View? = null
     private var smallArt: View? = null
@@ -50,7 +68,8 @@ class OverlayService : Service() {
     private var tCur: TextView? = null
     private var tTot: TextView? = null
     private var miniText: TextView? = null
-    private var miniPlay: TextView? = null
+    private var miniPlay: IconView? = null
+
     private val h = Handler(Looper.getMainLooper())
     private val autoClose = Runnable { collapseIsland() }
     private val tick = object : Runnable {
@@ -79,11 +98,11 @@ class OverlayService : Service() {
             NotificationChannel("float", "Float Launcher", NotificationManager.IMPORTANCE_LOW))
         startForeground(1, Notification.Builder(this, "float")
             .setContentTitle("Float Launcher aktif")
-            .setContentText("Gagang kanan: aplikasi, pulau atas: lagu, kamera, notifikasi")
+            .setContentText("Gelembung: aplikasi, pulau atas: lagu, kamera, notifikasi")
             .setSmallIcon(android.R.drawable.ic_menu_more)
             .build())
         if (Settings.canDrawOverlays(this)) {
-            showHandle()
+            showOrbit()
             showIsland()
         }
     }
@@ -92,18 +111,20 @@ class OverlayService : Service() {
 
     // ---------- util ----------
     private fun lp(
-        w: Int, hh: Int, outside: Boolean = false,
-        grav: Int = Gravity.END or Gravity.CENTER_VERTICAL
-    ) = WindowManager.LayoutParams(
-        w, hh, WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-        WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
-            (if (outside) WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH else 0),
-        PixelFormat.TRANSLUCENT
-    ).apply { gravity = grav }
+        w: Int, hh: Int, outside: Boolean = false, focusable: Boolean = false,
+        grav: Int = Gravity.TOP or Gravity.START
+    ): WindowManager.LayoutParams {
+        var f = WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+        if (!focusable) f = f or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+        if (outside) f = f or WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH
+        return WindowManager.LayoutParams(
+            w, hh, WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY, f, PixelFormat.TRANSLUCENT
+        ).apply { gravity = grav }
+    }
 
     private fun lpTop(w: Int, hh: Int, outside: Boolean = false) =
-        lp(w, hh, outside, Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply { y = (8 * dp).toInt() }
+        lp(w, hh, outside, false, Gravity.TOP or Gravity.CENTER_HORIZONTAL)
+            .apply { y = (8 * dp).toInt() }
 
     private fun rounded(color: Int, r: Float) = GradientDrawable().apply {
         setColor(color); cornerRadius = r * dp
@@ -113,6 +134,12 @@ class OverlayService : Service() {
         GradientDrawable.Orientation.TL_BR,
         intArrayOf(Color.parseColor(c1), Color.parseColor(c2))
     ).apply { cornerRadius = r * dp }
+
+    private fun glassCircle() = GradientDrawable().apply {
+        shape = GradientDrawable.OVAL
+        setColor(Color.parseColor("#33FFFFFF"))
+        setStroke((1 * dp).toInt(), Color.parseColor("#44FFFFFF"))
+    }
 
     private fun fmt(ms: Int) = "%d:%02d".format(ms / 60000, ms / 1000 % 60)
 
@@ -177,70 +204,294 @@ class OverlayService : Service() {
         }
     }
 
-    // ---------- Panel aplikasi (kanan) ----------
-    private fun showHandle() {
-        val v = View(this).apply {
-            background = rounded(Color.argb(160, 60, 60, 60), 8f)
-            setOnClickListener { showPanel() }
+    // =====================================================
+    //  ORBIT: gelembung aplikasi
+    // =====================================================
+    private val orbitTouch = object : View.OnTouchListener {
+        var sx = 0f
+        var sy = 0f
+        var px = 0
+        var py = 0
+        var moved = false
+
+        override fun onTouch(v: View, e: MotionEvent): Boolean {
+            val p = orbitParams ?: return false
+            val root = orbit ?: return false
+            when (e.action) {
+                MotionEvent.ACTION_DOWN -> {
+                    sx = e.rawX
+                    sy = e.rawY
+                    px = p.x
+                    py = p.y
+                    moved = false
+                    v.animate().scaleX(0.9f).scaleY(0.9f).setDuration(100).start()
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    val dx = (e.rawX - sx).toInt()
+                    val dy = (e.rawY - sy).toInt()
+                    if (abs(dx) > 8 || abs(dy) > 8) moved = true
+                    if (moved) {
+                        p.x = px + dx
+                        p.y = py + dy
+                        runCatching { wm.updateViewLayout(root, p) }
+                    }
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    v.animate().scaleX(1f).scaleY(1f).setDuration(140).start()
+                    if (moved) {
+                        snapOrbit()
+                    } else if (e.action == MotionEvent.ACTION_UP) {
+                        toggleOrbitPanel()
+                    }
+                }
+            }
+            return true
         }
-        handle = v
-        wm.addView(v, lp((14 * dp).toInt(), (120 * dp).toInt()))
     }
 
-    private fun showPanel() {
-        if (panel != null) return
-        val list = LinearLayout(this).apply {
+    private fun showOrbit() {
+        val col = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
-            setPadding(0, (8 * dp).toInt(), 0, (8 * dp).toInt())
         }
-        val pm = packageManager
-        val main = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
-        pm.queryIntentActivities(main, PackageManager.MATCH_ALL)
-            .filter { it.activityInfo.packageName != packageName }
-            .distinctBy { it.activityInfo.packageName }
-            .sortedBy { it.loadLabel(pm).toString().lowercase() }
-            .forEach { ri ->
-                val size = (48 * dp).toInt()
-                val m = (6 * dp).toInt()
-                list.addView(ImageView(this).apply {
-                    setImageDrawable(ri.loadIcon(pm))
-                    setOnClickListener { launch(ri.activityInfo.packageName); hidePanel() }
-                }, LinearLayout.LayoutParams(size, size).apply { setMargins(m, m, m, m) })
-            }
-        val scroll = ScrollView(this).apply {
-            background = rounded(Color.argb(235, 30, 30, 30), 12f)
-            addView(list)
-        }
-        val root = object : LinearLayout(this) {
-            override fun onTouchEvent(event: MotionEvent): Boolean {
-                if (event.action == MotionEvent.ACTION_OUTSIDE) hidePanel()
-                return super.onTouchEvent(event)
-            }
-        }.apply { addView(scroll, LinearLayout.LayoutParams(-1, -1)) }
-        panel = root
-        val ph = (resources.displayMetrics.heightPixels * 0.7).toInt()
-        wm.addView(root, lp((68 * dp).toInt(), ph, outside = true))
+        orbit = col
+        buildOrbitContent(null)
+        val sp = getSharedPreferences("orbit", MODE_PRIVATE)
+        val dm = resources.displayMetrics
+        val w = (62 * dp).toInt()
+        val p = lp(w, WindowManager.LayoutParams.WRAP_CONTENT)
+        p.x = if (sp.getBoolean("right", true)) dm.widthPixels - w else 0
+        p.y = sp.getInt("y", (dm.heightPixels * 0.42f).toInt())
+        orbitParams = p
+        wm.addView(col, p)
     }
 
-    private fun hidePanel() {
-        panel?.let { wm.removeView(it) }
-        panel = null
+    private fun buildOrbitContent(newPkg: String?) {
+        val col = orbit ?: return
+        col.removeAllViews()
+        val main = IconView(this, Ic.APPS, Cine.TEAL, 17).apply {
+            background = GradientDrawable(
+                GradientDrawable.Orientation.TL_BR,
+                intArrayOf(Color.parseColor("#33414F"), Color.parseColor("#12171E"))
+            ).apply {
+                shape = GradientDrawable.OVAL
+                setStroke((1 * dp).toInt(), Color.parseColor("#55FFFFFF"))
+            }
+            setOnTouchListener(orbitTouch)
+        }
+        col.addView(main, LinearLayout.LayoutParams((56 * dp).toInt(), (56 * dp).toInt()).apply {
+            topMargin = (3 * dp).toInt()
+        })
+        recents.forEach { pkg ->
+            val iv = ImageView(this).apply {
+                setImageDrawable(runCatching { packageManager.getApplicationIcon(pkg) }.getOrNull())
+                scaleType = ImageView.ScaleType.CENTER_CROP
+                background = GradientDrawable().apply {
+                    shape = GradientDrawable.OVAL
+                    setColor(Color.parseColor("#222A35"))
+                }
+                outlineProvider = ViewOutlineProvider.BACKGROUND
+                clipToOutline = true
+                setOnClickListener { launch(pkg) }
+                setOnLongClickListener {
+                    recents.remove(pkg)
+                    buildOrbitContent(null)
+                    true
+                }
+            }
+            col.addView(iv, LinearLayout.LayoutParams((46 * dp).toInt(), (46 * dp).toInt()).apply {
+                topMargin = (8 * dp).toInt()
+            })
+            if (pkg == newPkg) {
+                iv.scaleX = 0f
+                iv.scaleY = 0f
+                iv.animate().scaleX(1f).scaleY(1f).setDuration(320)
+                    .setInterpolator(OvershootInterpolator(1.4f)).start()
+            }
+        }
+    }
+
+    private fun snapOrbit() {
+        val p = orbitParams ?: return
+        val v = orbit ?: return
+        val dm = resources.displayMetrics
+        val w = (62 * dp).toInt()
+        val toRight = p.x + w / 2 > dm.widthPixels / 2
+        val tx = if (toRight) dm.widthPixels - w else 0
+        val maxY = (dm.heightPixels - v.height).coerceAtLeast(0)
+        p.y = p.y.coerceIn(0, maxY)
+        getSharedPreferences("orbit", MODE_PRIVATE).edit()
+            .putBoolean("right", toRight).putInt("y", p.y).apply()
+        ValueAnimator.ofInt(p.x, tx).apply {
+            duration = 240
+            interpolator = DecelerateInterpolator()
+            addUpdateListener {
+                p.x = it.animatedValue as Int
+                runCatching { wm.updateViewLayout(v, p) }
+            }
+            start()
+        }
+    }
+
+    private fun loadApps(): List<AppItem> {
+        val pm = packageManager
+        val main = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+        return pm.queryIntentActivities(main, PackageManager.MATCH_ALL)
+            .filter { it.activityInfo.packageName != packageName }
+            .distinctBy { it.activityInfo.packageName }
+            .map { AppItem(it.activityInfo.packageName, it.loadLabel(pm).toString(), it.loadIcon(pm)) }
+            .sortedBy { it.label.lowercase() }
+    }
+
+    private fun toggleOrbitPanel() {
+        if (orbitPanel != null) closeOrbitPanel() else openOrbitPanel()
+    }
+
+    private fun openOrbitPanel() {
+        if (orbitPanel != null) return
+        val dm = resources.displayMetrics
+        val apps = loadApps()
+        val root = object : LinearLayout(this) {
+            override fun onTouchEvent(e: MotionEvent): Boolean {
+                if (e.action == MotionEvent.ACTION_OUTSIDE) closeOrbitPanel()
+                return super.onTouchEvent(e)
+            }
+
+            override fun dispatchKeyEvent(e: KeyEvent): Boolean {
+                if (e.keyCode == KeyEvent.KEYCODE_BACK && e.action == KeyEvent.ACTION_UP) {
+                    closeOrbitPanel()
+                    return true
+                }
+                return super.dispatchKeyEvent(e)
+            }
+        }.apply {
+            orientation = LinearLayout.VERTICAL
+            val pd = (16 * dp).toInt()
+            setPadding(pd, pd, pd, pd)
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#EE141A22"))
+                cornerRadius = 30 * dp
+                setStroke((1 * dp).toInt(), Color.parseColor("#33FFFFFF"))
+            }
+        }
+        val searchRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding((14 * dp).toInt(), (2 * dp).toInt(), (14 * dp).toInt(), (2 * dp).toInt())
+            background = rounded(Color.parseColor("#26FFFFFF"), 22f)
+        }
+        searchRow.addView(IconView(this, Ic.SEARCH, Cine.WHITE),
+            LinearLayout.LayoutParams((22 * dp).toInt(), (22 * dp).toInt()))
+        val input = EditText(this).apply {
+            hint = "Cari aplikasi..."
+            setHintTextColor(Color.parseColor("#88FFFFFF"))
+            setTextColor(Color.WHITE)
+            textSize = 15f
+            background = null
+            setSingleLine(true)
+            setPadding((12 * dp).toInt(), (12 * dp).toInt(), (4 * dp).toInt(), (12 * dp).toInt())
+        }
+        searchRow.addView(input, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        root.addView(searchRow)
+
+        val gridBox = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(0, (12 * dp).toInt(), 0, (4 * dp).toInt())
+        }
+        val scroll = ScrollView(this).apply {
+            isVerticalScrollBarEnabled = false
+            addView(gridBox)
+        }
+        root.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
+
+        fun fill(q: String) {
+            gridBox.removeAllViews()
+            val filtered = apps.filter { q.isBlank() || it.label.contains(q, ignoreCase = true) }
+            filtered.chunked(4).forEach { rowApps ->
+                val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+                rowApps.forEach { a ->
+                    val cell = LinearLayout(this).apply {
+                        orientation = LinearLayout.VERTICAL
+                        gravity = Gravity.CENTER_HORIZONTAL
+                        setPadding(0, (8 * dp).toInt(), 0, (8 * dp).toInt())
+                        setOnClickListener {
+                            launch(a.pkg)
+                            closeOrbitPanel()
+                        }
+                    }
+                    cell.addView(ImageView(this).apply { setImageDrawable(a.icon) },
+                        LinearLayout.LayoutParams((52 * dp).toInt(), (52 * dp).toInt()))
+                    cell.addView(TextView(this).apply {
+                        text = a.label
+                        setTextColor(Color.WHITE)
+                        textSize = 10f
+                        maxLines = 1
+                        ellipsize = TextUtils.TruncateAt.END
+                        gravity = Gravity.CENTER
+                        setPadding((2 * dp).toInt(), (4 * dp).toInt(), (2 * dp).toInt(), 0)
+                    }, LinearLayout.LayoutParams(-1, -2))
+                    row.addView(cell, LinearLayout.LayoutParams(0, -2, 1f))
+                }
+                repeat(4 - rowApps.size) {
+                    row.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f))
+                }
+                gridBox.addView(row)
+            }
+        }
+        input.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, st: Int, c: Int, a: Int) {}
+            override fun onTextChanged(s: CharSequence?, st: Int, b: Int, c: Int) {}
+            override fun afterTextChanged(s: Editable?) {
+                fill(s?.toString() ?: "")
+            }
+        })
+        fill("")
+
+        val p = lp(
+            (dm.widthPixels * 0.9f).toInt(), (dm.heightPixels * 0.58f).toInt(),
+            outside = true, focusable = true, grav = Gravity.CENTER
+        )
+        p.softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_PAN
+        orbitPanel = root
+        root.alpha = 0f
+        wm.addView(root, p)
+        root.post {
+            root.pivotX = root.width / 2f
+            root.pivotY = root.height / 2f
+            root.scaleX = 0.9f
+            root.scaleY = 0.9f
+            root.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(240)
+                .setInterpolator(DecelerateInterpolator()).start()
+        }
+    }
+
+    private fun closeOrbitPanel() {
+        val v = orbitPanel ?: return
+        orbitPanel = null
+        v.animate().alpha(0f).scaleX(0.92f).scaleY(0.92f).setDuration(160)
+            .withEndAction { runCatching { wm.removeView(v) } }.start()
     }
 
     private fun launch(pkg: String) {
         val intent = packageManager.getLaunchIntentForPackage(pkg) ?: return
         intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         val dm = resources.displayMetrics
-        val w = (dm.widthPixels * 0.75).toInt()
-        val hh = (dm.heightPixels * 0.55).toInt()
-        val l = (dm.widthPixels - w) / 2
-        val t = (dm.heightPixels - hh) / 2
+        val w = (dm.widthPixels * 0.78).toInt()
+        val hh = (dm.heightPixels * 0.58).toInt()
+        val off = (recents.size.coerceAtMost(4) * 24 * dp).toInt()
+        val l = ((dm.widthPixels - w) / 2 + off).coerceAtMost(dm.widthPixels - w)
+        val t = ((dm.heightPixels - hh) / 3 + off).coerceAtMost(dm.heightPixels - hh)
         val opts = ActivityOptions.makeBasic().setLaunchBounds(Rect(l, t, l + w, t + hh))
-        startActivity(intent, opts.toBundle())
+        runCatching { startActivity(intent, opts.toBundle()) }
+        recents.remove(pkg)
+        recents.add(0, pkg)
+        while (recents.size > 4) recents.removeAt(recents.size - 1)
+        buildOrbitContent(pkg)
     }
 
-    // ---------- Pulau dinamis: pil kecil ----------
+    // =====================================================
+    //  PULAU DINAMIS (gaya DNotch)
+    // =====================================================
     private fun showIsland() {
         val row = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -257,7 +508,9 @@ class OverlayService : Service() {
         smallWave = wv
         row.addView(wv, LinearLayout.LayoutParams((22 * dp).toInt(), (16 * dp).toInt()))
         islandSmall = row
+        row.alpha = 0f
         wm.addView(row, lpTop((150 * dp).toInt(), (34 * dp).toInt()))
+        row.animate().alpha(1f).setDuration(200).start()
         refreshMini()
     }
 
@@ -273,14 +526,14 @@ class OverlayService : Service() {
         background = rounded(Color.BLACK, 30f)
     }
 
-    private fun btn(label: String, size: Float, onClick: () -> Unit) = TextView(this).apply {
-        text = label
-        textSize = size
-        setTextColor(Color.WHITE)
-        gravity = Gravity.CENTER
-        setPadding((10 * dp).toInt(), (6 * dp).toInt(), (10 * dp).toInt(), (6 * dp).toInt())
-        setOnClickListener { onClick(); scheduleClose() }
-    }
+    private fun ic(i: Ic, pal: Pal, size: Int, pad: Int, onClick: () -> Unit) =
+        IconView(this, i, pal, pad).apply {
+            layoutParams = LinearLayout.LayoutParams((size * dp).toInt(), (size * dp).toInt())
+            setOnClickListener {
+                onClick()
+                scheduleClose()
+            }
+        }
 
     private fun scheduleClose() {
         h.removeCallbacks(autoClose)
@@ -299,27 +552,52 @@ class OverlayService : Service() {
 
     private fun showCard(card: View) {
         h.removeCallbacks(tick)
-        islandSmall?.let { wm.removeView(it) }
+        islandSmall?.let {
+            it.animate().cancel()
+            runCatching { wm.removeView(it) }
+        }
         islandSmall = null
         smallArt = null
         smallWave = null
-        islandBig?.let { wm.removeView(it) }
+        islandBig?.let {
+            it.animate().cancel()
+            runCatching { wm.removeView(it) }
+        }
         islandBig = card
         val w = resources.displayMetrics.widthPixels - (20 * dp).toInt()
+        card.alpha = 0f
         wm.addView(card, lpTop(w, WindowManager.LayoutParams.WRAP_CONTENT, outside = true))
+        card.post {
+            card.pivotX = card.width / 2f
+            card.pivotY = 0f
+            card.scaleX = 0.55f
+            card.scaleY = 0.35f
+            card.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(320)
+                .setInterpolator(OvershootInterpolator(0.8f)).start()
+        }
         scheduleClose()
     }
 
     private fun collapseIsland() {
         h.removeCallbacks(autoClose)
         h.removeCallbacks(tick)
-        islandBig?.let { wm.removeView(it) }
+        val big = islandBig
         islandBig = null
         clearBigRefs()
-        if (islandSmall == null) showIsland()
+        if (big == null) {
+            if (islandSmall == null) showIsland()
+            return
+        }
+        big.animate().alpha(0f).scaleX(0.6f).scaleY(0.4f).setDuration(200)
+            .setInterpolator(AccelerateInterpolator())
+            .withEndAction {
+                if (destroyed) return@withEndAction
+                runCatching { wm.removeView(big) }
+                if (islandSmall == null && islandBig == null) showIsland()
+            }.start()
     }
 
-    // ---------- Kartu musik ----------
+    // ---------- kartu musik ----------
     private fun expandMusic() {
         if (islandBig != null) return
         clearBigRefs()
@@ -328,12 +606,7 @@ class OverlayService : Service() {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
-        val art = TextView(this).apply {
-            text = "♪"
-            textSize = 20f
-            setTextColor(Color.WHITE)
-            gravity = Gravity.CENTER
-        }
+        val art = IconView(this, Ic.MUSIC, Cine.WHITE, 11)
         bigArt = art
         r1.addView(art, LinearLayout.LayoutParams((44 * dp).toInt(), (44 * dp).toInt()))
         val col = LinearLayout(this).apply {
@@ -358,8 +631,8 @@ class OverlayService : Service() {
         val bw = Wave(this)
         bigWave = bw
         r1.addView(bw, LinearLayout.LayoutParams((22 * dp).toInt(), (18 * dp).toInt()))
-        r1.addView(btn("📷", 18f) { openCamera() })
-        if (!listenerEnabled()) r1.addView(btn("🔔", 18f) { openNotifAccess() })
+        r1.addView(ic(Ic.CAMERA, Cine.AMBER, 40, 9) { openCamera() })
+        if (!listenerEnabled()) r1.addView(ic(Ic.BELL, Cine.PINK, 40, 9) { openNotifAccess() })
         card.addView(r1)
 
         val r2 = LinearLayout(this).apply {
@@ -389,13 +662,17 @@ class OverlayService : Service() {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
         }
-        r3.addView(btn("◀◀", 24f) { MusicController.prev() })
-        val play = btn(if (MusicController.isPlaying()) "❚❚" else "▶", 28f) { MusicController.toggle() }
+        r3.addView(ic(Ic.PREV, Cine.WHITE, 48, 12) { MusicController.prev() })
+        val play = ic(if (MusicController.isPlaying()) Ic.PAUSE else Ic.PLAY, Cine.WHITE, 58, 16) {
+            MusicController.toggle()
+        }
+        play.background = glassCircle()
+        play.layoutParams = LinearLayout.LayoutParams((58 * dp).toInt(), (58 * dp).toInt()).apply {
+            setMargins((18 * dp).toInt(), 0, (18 * dp).toInt(), 0)
+        }
         miniPlay = play
-        r3.addView(play, LinearLayout.LayoutParams(-2, -2).apply {
-            setMargins((20 * dp).toInt(), 0, (20 * dp).toInt(), 0)
-        })
-        r3.addView(btn("▶▶", 24f) { MusicController.next() })
+        r3.addView(play)
+        r3.addView(ic(Ic.NEXT, Cine.WHITE, 48, 12) { MusicController.next() })
         card.addView(r3)
 
         showCard(card)
@@ -423,14 +700,15 @@ class OverlayService : Service() {
         smallWave?.setRunning(playing)
         bigWave?.setRunning(playing)
         miniText?.text = MusicController.title()
-        miniPlay?.text = if (playing) "❚❚" else "▶"
+        miniPlay?.icon = if (playing) Ic.PAUSE else Ic.PLAY
     }
 
-    // ---------- Kartu notifikasi ----------
+    // ---------- kartu notifikasi ----------
     fun showNotification(app: String, title: String, text: String, icon: Drawable?, pi: PendingIntent?) {
         if (!Settings.canDrawOverlays(this)) return
         clearBigRefs()
         val card = newCard()
+        card.setOnClickListener { openPi(pi) }
         val r1 = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -474,7 +752,6 @@ class OverlayService : Service() {
             })
         }
         r1.addView(col, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-        r1.addView(btn("↗", 18f) { openPi(pi) })
         card.addView(r1)
 
         val r2 = LinearLayout(this).apply {
@@ -482,10 +759,21 @@ class OverlayService : Service() {
             setPadding((56 * dp).toInt(), (6 * dp).toInt(), 0, 0)
         }
         val pink = Color.parseColor("#FF4F9A")
-        r2.addView(btn("BALAS", 13f) { openPi(pi) }.apply { setTextColor(pink) })
-        r2.addView(btn("TUTUP", 13f) { collapseIsland() }.apply { setTextColor(pink) })
+        r2.addView(TextView(this).apply {
+            this.text = "BALAS"
+            setTextColor(pink)
+            textSize = 13f
+            setPadding(0, (6 * dp).toInt(), (22 * dp).toInt(), (6 * dp).toInt())
+            setOnClickListener { openPi(pi) }
+        })
+        r2.addView(TextView(this).apply {
+            this.text = "TUTUP"
+            setTextColor(pink)
+            textSize = 13f
+            setPadding(0, (6 * dp).toInt(), (22 * dp).toInt(), (6 * dp).toInt())
+            setOnClickListener { collapseIsland() }
+        })
         card.addView(r2)
-
         showCard(card)
     }
 
@@ -506,18 +794,29 @@ class OverlayService : Service() {
     }
 
     override fun onDestroy() {
+        destroyed = true
         h.removeCallbacks(autoClose)
         h.removeCallbacks(tick)
         MusicController.removeListener(listener)
         MusicController.stop()
         if (instance === this) instance = null
-        hidePanel()
-        islandBig?.let { wm.removeView(it) }
+        orbitPanel?.let {
+            it.animate().cancel()
+            runCatching { wm.removeView(it) }
+        }
+        orbitPanel = null
+        orbit?.let { runCatching { wm.removeView(it) } }
+        orbit = null
+        islandBig?.let {
+            it.animate().cancel()
+            runCatching { wm.removeView(it) }
+        }
         islandBig = null
-        islandSmall?.let { wm.removeView(it) }
+        islandSmall?.let {
+            it.animate().cancel()
+            runCatching { wm.removeView(it) }
+        }
         islandSmall = null
-        handle?.let { wm.removeView(it) }
-        handle = null
         super.onDestroy()
     }
 }
