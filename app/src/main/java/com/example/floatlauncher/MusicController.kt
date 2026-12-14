@@ -1,18 +1,23 @@
 package com.example.floatlauncher
 
 import android.content.Context
+import android.media.AudioAttributes
 import android.media.MediaPlayer
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
-import android.provider.OpenableColumns
+import android.os.PowerManager
+import java.io.File
 import java.util.TimeZone
 
 object MusicController {
-    val songs = mutableListOf<Uri>()
-    val names = mutableListOf<String>()
+    val queue = mutableListOf<Track>()
     var index = 0
         private set
+    var loading = false
+        private set
+    var lastError: String? = null
+
     private var player: MediaPlayer? = null
     private var appCtx: Context? = null
     private val handler = Handler(Looper.getMainLooper())
@@ -25,48 +30,71 @@ object MusicController {
     fun removeListener(l: () -> Unit) { listeners.remove(l) }
     private fun notifyChange() { listeners.toList().forEach { it() } }
 
+    fun current(): Track? = queue.getOrNull(index)
+    fun title(): String = current()?.title ?: "Belum ada lagu"
+    fun artist(): String = current()?.artist ?: ""
+
     fun isPlaying(): Boolean = runCatching { player?.isPlaying == true }.getOrDefault(false)
     fun duration(): Int = runCatching { player?.duration ?: 0 }.getOrDefault(0)
     fun position(): Int = runCatching { player?.currentPosition ?: 0 }.getOrDefault(0)
-    fun title(): String = if (songs.isEmpty()) "Belum ada lagu" else names[index]
 
-    private fun nameOf(ctx: Context, uri: Uri): String = runCatching {
-        ctx.contentResolver.query(uri, null, null, null, null)?.use { c ->
-            if (c.moveToFirst()) c.getString(c.getColumnIndexOrThrow(OpenableColumns.DISPLAY_NAME)) else null
-        }
-    }.getOrNull()?.substringBeforeLast('.') ?: "lagu"
-
-    fun setSongs(ctx: Context, uris: List<Uri>) {
+    fun setQueue(ctx: Context, list: List<Track>, start: Int) {
         init(ctx)
-        songs.clear()
-        names.clear()
-        uris.forEach { songs.add(it); names.add(nameOf(ctx, it)) }
-        play(ctx, 0)
+        queue.clear()
+        queue.addAll(list)
+        play(ctx, start)
     }
 
     fun play(ctx: Context, i: Int = index) {
-        if (songs.isEmpty()) return
+        if (queue.isEmpty()) return
         init(ctx)
         val c = appCtx ?: return
-        index = ((i % songs.size) + songs.size) % songs.size
+        index = ((i % queue.size) + queue.size) % queue.size
+        val t = queue[index]
         runCatching { player?.release() }
         player = null
+        val path = t.localPath?.takeIf { File(it).exists() }
+        if (path == null && t.localUri == null) {
+            if (t.streamUrl == null || !Net.isOnline(c)) {
+                loading = false
+                lastError = "Perlu internet. Unduh dulu untuk didengar offline."
+                notifyChange()
+                return
+            }
+        }
+        loading = true
         try {
             val mp = MediaPlayer()
             player = mp
-            mp.setDataSource(c, songs[index])
+            mp.setAudioAttributes(
+                AudioAttributes.Builder()
+                    .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                    .setUsage(AudioAttributes.USAGE_MEDIA)
+                    .build()
+            )
+            runCatching { mp.setWakeMode(c, PowerManager.PARTIAL_WAKE_LOCK) }
+            when {
+                path != null -> mp.setDataSource(path)
+                t.localUri != null -> mp.setDataSource(c, Uri.parse(t.localUri))
+                else -> mp.setDataSource(t.streamUrl ?: "")
+            }
             mp.setOnCompletionListener { next() }
             mp.setOnPreparedListener {
                 runCatching { it.start() }
+                loading = false
                 Streak.mark(c)
                 notifyChange()
             }
             mp.setOnErrorListener { _, _, _ ->
+                loading = false
+                lastError = "Gagal memutar lagu ini"
                 notifyChange()
                 true
             }
             mp.prepareAsync()
         } catch (e: Exception) {
+            loading = false
+            lastError = "Gagal memutar lagu ini"
             runCatching { player?.release() }
             player = null
         }
@@ -115,6 +143,7 @@ object MusicController {
         cancelSleep()
         runCatching { player?.release() }
         player = null
+        loading = false
         notifyChange()
     }
 }
