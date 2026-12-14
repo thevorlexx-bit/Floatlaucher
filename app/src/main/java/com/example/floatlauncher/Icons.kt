@@ -14,7 +14,8 @@ import android.view.View
 enum class Ic {
     MUSIC, CAMERA, APPS, BELL, PLAY, PAUSE, NEXT, PREV, HEART, BOLT, TIMER,
     FLIP, MOON, GRID, CLOSE, SEARCH, HOME, BACK, USER, RING, RATIO,
-    DOWNLOAD, CHECK, LIST
+    DOWNLOAD, CHECK, LIST,
+    DROP, FOOD, MIC, SEND, TORCH, ROBOT, GEAR
 }
 
 class Pal(val a: Int, val b: Int, val glow: Int)
@@ -276,6 +277,83 @@ class IconView(
                     val y = 7f + i * 5f
                     c.drawCircle(5f, y, 1.4f, fill)
                     c.drawLine(9f, y, 20f, y, stroke)
+                }
+            }
+            Ic.DROP -> {
+                path.reset()
+                path.moveTo(12f, 3f)
+                path.cubicTo(16f, 8f, 19f, 11f, 19f, 15f)
+                path.cubicTo(19f, 18.9f, 15.9f, 21f, 12f, 21f)
+                path.cubicTo(8.1f, 21f, 5f, 18.9f, 5f, 15f)
+                path.cubicTo(5f, 11f, 8f, 8f, 12f, 3f)
+                path.close()
+                c.drawPath(path, fill)
+            }
+            Ic.FOOD -> {
+                path.reset()
+                path.moveTo(12f, 8f)
+                path.cubicTo(9f, 6f, 4.5f, 8f, 5.5f, 13f)
+                path.cubicTo(6.5f, 18f, 9f, 21f, 12f, 19.5f)
+                path.cubicTo(15f, 21f, 17.5f, 18f, 18.5f, 13f)
+                path.cubicTo(19.5f, 8f, 15f, 6f, 12f, 8f)
+                path.close()
+                c.drawPath(path, fill)
+                path.reset()
+                path.moveTo(12f, 8f)
+                path.cubicTo(12f, 5f, 13f, 3.5f, 15.5f, 3f)
+                path.cubicTo(15.5f, 5.5f, 14.5f, 7f, 12f, 8f)
+                path.close()
+                c.drawPath(path, fill)
+            }
+            Ic.MIC -> {
+                rect.set(9f, 3f, 15f, 14f)
+                c.drawRoundRect(rect, 3f, 3f, stroke)
+                rect.set(6f, 8f, 18f, 19f)
+                c.drawArc(rect, 0f, 180f, false, stroke)
+                c.drawLine(12f, 19f, 12f, 22f, stroke)
+                c.drawLine(9f, 22f, 15f, 22f, stroke)
+            }
+            Ic.SEND -> {
+                path.reset()
+                path.moveTo(4f, 4f)
+                path.lineTo(21f, 12f)
+                path.lineTo(4f, 20f)
+                path.lineTo(7.5f, 12f)
+                path.close()
+                c.drawPath(path, fill)
+            }
+            Ic.TORCH -> {
+                path.reset()
+                path.moveTo(8f, 3f)
+                path.lineTo(16f, 3f)
+                path.lineTo(15f, 8f)
+                path.lineTo(9f, 8f)
+                path.close()
+                c.drawPath(path, stroke)
+                rect.set(9f, 8f, 15f, 21f)
+                c.drawRoundRect(rect, 2f, 2f, stroke)
+                c.drawCircle(12f, 13f, 1.3f, fill)
+            }
+            Ic.ROBOT -> {
+                rect.set(5f, 7f, 19f, 19f)
+                c.drawRoundRect(rect, 4f, 4f, stroke)
+                c.drawCircle(9.5f, 13f, 1.4f, fill)
+                c.drawCircle(14.5f, 13f, 1.4f, fill)
+                c.drawLine(12f, 7f, 12f, 4f, stroke)
+                c.drawCircle(12f, 3.2f, 1.2f, fill)
+                c.drawLine(3f, 11f, 3f, 15f, stroke)
+                c.drawLine(21f, 11f, 21f, 15f, stroke)
+            }
+            Ic.GEAR -> {
+                c.drawCircle(12f, 12f, 3.2f, stroke)
+                c.drawCircle(12f, 12f, 6.4f, stroke)
+                for (k in 0 until 8) {
+                    val a = k * Math.PI / 4
+                    val x0 = (12 + 6.4 * Math.cos(a)).toFloat()
+                    val y0 = (12 + 6.4 * Math.sin(a)).toFloat()
+                    val x1 = (12 + 9.2 * Math.cos(a)).toFloat()
+                    val y1 = (12 + 9.2 * Math.sin(a)).toFloat()
+                    c.drawLine(x0, y0, x1, y1, stroke)
                 }
             }
         }
