@@ -13,7 +13,8 @@ import android.view.View
 
 enum class Ic {
     MUSIC, CAMERA, APPS, BELL, PLAY, PAUSE, NEXT, PREV, HEART, BOLT, TIMER,
-    FLIP, MOON, GRID, CLOSE, SEARCH, HOME, BACK, USER, RING, RATIO
+    FLIP, MOON, GRID, CLOSE, SEARCH, HOME, BACK, USER, RING, RATIO,
+    DOWNLOAD, CHECK, LIST
 }
 
 class Pal(val a: Int, val b: Int, val glow: Int)
@@ -253,6 +254,29 @@ class IconView(
             Ic.RATIO -> {
                 rect.set(4f, 6f, 20f, 18f)
                 c.drawRoundRect(rect, 3f, 3f, stroke)
+            }
+            Ic.DOWNLOAD -> {
+                c.drawLine(12f, 4f, 12f, 15f, stroke)
+                path.reset()
+                path.moveTo(7f, 11f)
+                path.lineTo(12f, 16f)
+                path.lineTo(17f, 11f)
+                c.drawPath(path, stroke)
+                c.drawLine(5f, 20f, 19f, 20f, stroke)
+            }
+            Ic.CHECK -> {
+                path.reset()
+                path.moveTo(5f, 12.5f)
+                path.lineTo(10f, 17.5f)
+                path.lineTo(19f, 7f)
+                c.drawPath(path, stroke)
+            }
+            Ic.LIST -> {
+                for (i in 0..2) {
+                    val y = 7f + i * 5f
+                    c.drawCircle(5f, y, 1.4f, fill)
+                    c.drawLine(9f, y, 20f, y, stroke)
+                }
             }
         }
         c.restore()
