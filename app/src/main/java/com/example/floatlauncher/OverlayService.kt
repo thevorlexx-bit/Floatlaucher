@@ -8,6 +8,7 @@ import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
+import android.app.RemoteInput
 import android.app.Service
 import android.content.Context
 import android.content.Intent
@@ -22,6 +23,9 @@ import android.graphics.RectF
 import android.graphics.Typeface
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
+import android.hardware.camera2.CameraCharacteristics
+import android.hardware.camera2.CameraManager
+import android.os.Bundle
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
@@ -38,6 +42,7 @@ import android.view.WindowManager
 import android.view.animation.DecelerateInterpolator
 import android.view.animation.Interpolator
 import android.view.animation.OvershootInterpolator
+import android.view.inputmethod.InputMethodManager
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.ImageView
@@ -77,6 +82,7 @@ class OverlayService : Service() {
     }
 
     private lateinit var wm: WindowManager
+    private lateinit var robot: RobotController
     private var destroyed = false
 
     // gelembung Orbit
@@ -99,13 +105,15 @@ class OverlayService : Service() {
     private var oRadius = 0f
     private var smallContent: View? = null
     private var bigContent: View? = null
+    private var cardKind = ""
     private var morphAnim: ValueAnimator? = null
+    private var focusableOn = false
+    private var torchOn = false
+    private var torchId: String? = null
     private var isX = 0
     private var isY = 0
     private var isW = 0
     private var isH = 0
-    private var smallArt: View? = null
-    private var smallWave: Wave? = null
     private var bigArt: View? = null
     private var bigWave: Wave? = null
     private var barView: Bar? = null
@@ -138,6 +146,7 @@ class OverlayService : Service() {
         super.onCreate()
         instance = this
         wm = getSystemService(WINDOW_SERVICE) as WindowManager
+        robot = RobotController(this)
         MusicController.init(this)
         MusicController.addListener(listener)
         val nm = getSystemService(NotificationManager::class.java)
@@ -145,7 +154,7 @@ class OverlayService : Service() {
             NotificationChannel("float", "Float Launcher", NotificationManager.IMPORTANCE_LOW))
         startForeground(1, Notification.Builder(this, "float")
             .setContentTitle("Float Launcher aktif")
-            .setContentText("Gelembung: aplikasi, pulau atas: lagu, kamera, notifikasi")
+            .setContentText("Robi menjaga pulau dinamismu")
             .setSmallIcon(android.R.drawable.ic_menu_more)
             .build())
         preloadApps()
@@ -190,7 +199,74 @@ class OverlayService : Service() {
         Settings.Secure.getString(contentResolver, "enabled_notification_listeners")
             ?.contains(packageName) == true
 
-    // ---------- gelombang & bar ----------
+    // ---------- fungsi untuk RobotController ----------
+    internal fun isOpen() = bigContent != null
+    internal fun isRobotOpen() = cardKind == "robot"
+    internal fun keepOpen() = scheduleClose()
+    internal fun collapse() = collapseIsland()
+    internal fun musicCard() = expandMusic()
+    internal fun cameraScreen() = openCamera()
+
+    internal fun showRobotCard(card: View) {
+        h.removeCallbacks(tick)
+        clearBigRefs()
+        cardKind = "robot"
+        morph(card)
+        scheduleClose()
+    }
+
+    internal fun setFocusable(on: Boolean) {
+        val p = islandParams ?: return
+        val root = islandRoot ?: return
+        if (focusableOn == on) return
+        focusableOn = on
+        p.flags = if (on) p.flags and WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE.inv()
+        else p.flags or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+        p.softInputMode = if (on) WindowManager.LayoutParams.SOFT_INPUT_ADJUST_PAN
+        else WindowManager.LayoutParams.SOFT_INPUT_ADJUST_UNSPECIFIED
+        runCatching { wm.updateViewLayout(root, p) }
+        if (on) {
+            h.removeCallbacks(autoClose)
+        } else {
+            val imm = getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager
+            runCatching { imm.hideSoftInputFromWindow(root.windowToken, 0) }
+        }
+    }
+
+    internal fun attachInput(et: EditText) {
+        et.setOnTouchListener { v, e ->
+            if (e.action == MotionEvent.ACTION_DOWN && !focusableOn) {
+                setFocusable(true)
+                v.postDelayed({
+                    v.requestFocus()
+                    val imm = getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager
+                    imm.showSoftInput(v, InputMethodManager.SHOW_IMPLICIT)
+                }, 160)
+            }
+            false
+        }
+    }
+
+    internal fun toggleTorch(): Boolean {
+        val cm = getSystemService(CAMERA_SERVICE) as CameraManager
+        if (torchId == null) {
+            torchId = runCatching {
+                cm.cameraIdList.firstOrNull {
+                    cm.getCameraCharacteristics(it).get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
+                }
+            }.getOrNull()
+        }
+        val id = torchId ?: return false
+        torchOn = !torchOn
+        runCatching { cm.setTorchMode(id, torchOn) }.onFailure { torchOn = !torchOn }
+        return torchOn
+    }
+
+    fun onWatching(app: String, title: String, artist: String, playing: Boolean) {
+        if (::robot.isInitialized) robot.onWatching(app, title, artist, playing)
+    }
+
+    // ---------- gelombang & bar (kartu musik) ----------
     private inner class Wave(ctx: Context) : View(ctx) {
         private val p = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#B05CFF") }
         private val cur = floatArrayOf(0.3f, 0.3f, 0.3f, 0.3f)
@@ -722,7 +798,7 @@ class OverlayService : Service() {
     }
 
     // =====================================================
-    //  PULAU DINAMIS (ala iPhone)
+    //  PULAU DINAMIS (robot Robi)
     // =====================================================
     private inner class IslandRoot(ctx: Context) : FrameLayout(ctx) {
         var downY = 0f
@@ -793,17 +869,9 @@ class OverlayService : Service() {
 
         val row = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding((10 * dp).toInt(), 0, (12 * dp).toInt(), 0)
-            setOnClickListener { expandMusic() }
+            setOnClickListener { robot.openCard() }
         }
-        val art = View(this)
-        smallArt = art
-        row.addView(art, LinearLayout.LayoutParams((20 * dp).toInt(), (20 * dp).toInt()))
-        row.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f))
-        val wv = Wave(this)
-        smallWave = wv
-        row.addView(wv, LinearLayout.LayoutParams((22 * dp).toInt(), (16 * dp).toInt()))
+        row.addView(robot.makeCompactFace(), LinearLayout.LayoutParams(-1, -1))
         smallContent = row
         body.addView(row, FrameLayout.LayoutParams(isW, isH, Gravity.TOP or Gravity.CENTER_HORIZONTAL))
 
@@ -864,7 +932,6 @@ class OverlayService : Service() {
         val wasPill = bigContent == null
         morphAnim?.cancel()
 
-        // koordinat pil di dalam body yang lebar
         val pillL = (sw - isW) / 2f + isX
         if (wasPill) setRect(0f, 0f, isW.toFloat(), isH.toFloat(), isH / 2f)
 
@@ -883,7 +950,6 @@ class OverlayService : Service() {
             )
             val ch = content.measuredHeight
             if (wasPill) {
-                // geser rect pil ke koordinat body lebar sebelum jendela dibesarkan
                 setRect(pillL, 0f, pillL + isW, isH.toFloat(), isH / 2f)
             }
             p.width = sw
@@ -975,6 +1041,7 @@ class OverlayService : Service() {
         }
 
     private fun scheduleClose() {
+        if (focusableOn) return
         h.removeCallbacks(autoClose)
         h.postDelayed(autoClose, 7000)
     }
@@ -993,12 +1060,14 @@ class OverlayService : Service() {
         h.removeCallbacks(autoClose)
         h.removeCallbacks(tick)
         clearBigRefs()
+        cardKind = ""
+        setFocusable(false)
         morph(null)
     }
 
     // ---------- kartu musik ----------
     private fun expandMusic() {
-        if (bigContent != null) return
+        if (cardKind == "music") return
         clearBigRefs()
         val card = newCard()
         val r1 = LinearLayout(this).apply {
@@ -1022,14 +1091,16 @@ class OverlayService : Service() {
         miniText = title
         col.addView(title)
         col.addView(TextView(this).apply {
-            text = "Lagu dari HP"
+            text = MusicController.artist().ifEmpty { "Lagu" }
             setTextColor(Color.parseColor("#9AA0A6"))
             textSize = 13f
+            maxLines = 1
         })
         r1.addView(col, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
         val bw = Wave(this)
         bigWave = bw
         r1.addView(bw, LinearLayout.LayoutParams((24 * dp).toInt(), (20 * dp).toInt()))
+        r1.addView(ic(Ic.ROBOT, Cine.TEAL, 40, 9) { robot.openCard() })
         card.addView(r1)
 
         val r2 = LinearLayout(this).apply {
@@ -1081,6 +1152,7 @@ class OverlayService : Service() {
         r3.addView(right)
         card.addView(r3, LinearLayout.LayoutParams(-1, -2).apply { topMargin = (4 * dp).toInt() })
 
+        cardKind = "music"
         morph(card)
         refreshMini()
         updateBar()
@@ -1102,20 +1174,23 @@ class OverlayService : Service() {
 
     private fun refreshMini() {
         val (c1, c2) = pals[MusicController.index % pals.size]
-        smallArt?.background = gradient(c1, c2, 6f)
         bigArt?.background = gradient(c1, c2, 14f)
         val playing = MusicController.isPlaying()
-        smallWave?.setRunning(playing)
         bigWave?.setRunning(playing)
+        if (::robot.isInitialized) robot.setMusicPlaying(playing)
         miniText?.text = MusicController.title()
         miniPlay?.icon = if (playing) Ic.PAUSE else Ic.PLAY
     }
 
     // ---------- kartu notifikasi ----------
-    fun showNotification(app: String, title: String, text: String, icon: Drawable?, pi: PendingIntent?) {
+    fun showNotification(
+        app: String, title: String, text: String, icon: Drawable?,
+        pi: PendingIntent?, reply: Notification.Action?
+    ) {
         if (!Settings.canDrawOverlays(this) || islandRoot == null) return
         h.removeCallbacks(tick)
         clearBigRefs()
+        RobotSound.play(this, "ting")
         val card = newCard()
         card.setOnClickListener { openPi(pi) }
         val r1 = LinearLayout(this).apply {
@@ -1163,13 +1238,35 @@ class OverlayService : Service() {
         r1.addView(col, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
         card.addView(r1)
 
+        if (reply != null) {
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding((14 * dp).toInt(), 0, (4 * dp).toInt(), 0)
+                background = rounded(Color.parseColor("#26FFFFFF"), 22f)
+            }
+            val et = EditText(this).apply {
+                hint = "Balas..."
+                setHintTextColor(Color.parseColor("#88FFFFFF"))
+                setTextColor(Color.WHITE)
+                textSize = 14f
+                background = null
+                setSingleLine(true)
+                setPadding(0, (12 * dp).toInt(), (4 * dp).toInt(), (12 * dp).toInt())
+            }
+            attachInput(et)
+            row.addView(et, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+            row.addView(ic(Ic.SEND, Cine.TEAL, 40, 10) { sendReply(reply, et.text.toString()) })
+            card.addView(row, LinearLayout.LayoutParams(-1, -2).apply { topMargin = (10 * dp).toInt() })
+        }
+
         val r2 = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             setPadding((58 * dp).toInt(), (6 * dp).toInt(), 0, 0)
         }
         val pink = Color.parseColor("#FF4F9A")
         r2.addView(TextView(this).apply {
-            this.text = "BALAS"
+            this.text = "BUKA"
             setTextColor(pink)
             textSize = 13f
             setPadding(0, (6 * dp).toInt(), (22 * dp).toInt(), (6 * dp).toInt())
@@ -1185,8 +1282,22 @@ class OverlayService : Service() {
             pressFx()
         })
         card.addView(r2)
+        cardKind = "notif"
         morph(card)
         scheduleClose()
+    }
+
+    private fun sendReply(a: Notification.Action, text: String) {
+        if (text.isBlank()) return
+        runCatching {
+            val inputs = a.remoteInputs ?: return
+            val b = Bundle()
+            b.putCharSequence(inputs[0].resultKey, text)
+            val i = Intent()
+            RemoteInput.addResultsToIntent(inputs, i, b)
+            a.actionIntent.send(this, 0, i)
+        }
+        collapseIsland()
     }
 
     private fun openPi(pi: PendingIntent?) {
@@ -1209,6 +1320,7 @@ class OverlayService : Service() {
         destroyed = true
         h.removeCallbacksAndMessages(null)
         morphAnim?.cancel()
+        if (::robot.isInitialized) robot.destroy()
         MusicController.removeListener(listener)
         MusicController.stop()
         if (instance === this) instance = null
