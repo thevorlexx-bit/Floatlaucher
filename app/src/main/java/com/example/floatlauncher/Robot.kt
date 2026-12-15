@@ -11,7 +11,7 @@ import kotlin.math.abs
 import kotlin.math.exp
 import kotlin.math.sin
 
-enum class Mood { NETRAL, SENANG, SEDIH, MARAH, NGANTUK, HAUS, LAPAR }
+enum class Mood { NETRAL, SENANG, SEDIH, MARAH, NGANTUK, HAUS, LAPAR, NGAMBEK, CINTA, TERKEJUT, BOSAN }
 
 class RobotFace(ctx: Context, private val compact: Boolean) : View(ctx) {
     private companion object {
@@ -20,9 +20,13 @@ class RobotFace(ctx: Context, private val compact: Boolean) : View(ctx) {
         val BLUE = Color.parseColor("#6FA8FF")
         val RED = Color.parseColor("#FF4D4D")
         val DIM = Color.parseColor("#2E8F99")
+        val DIM2 = Color.parseColor("#5FA8B3")
         val PALE = Color.parseColor("#9BD7FF")
         val ORANGE = Color.parseColor("#FFB347")
         val PINK = Color.parseColor("#FF8FB8")
+        val GRAY = Color.parseColor("#9AA8BC")
+        val LOVE = Color.parseColor("#FF6FA5")
+        val YELLOW = Color.parseColor("#FFE066")
     }
 
     private val dens = ctx.resources.displayMetrics.density
@@ -49,6 +53,12 @@ class RobotFace(ctx: Context, private val compact: Boolean) : View(ctx) {
     private var tBlush = 0f
     private var tShake = 0f
     private var tColor = CYAN
+    private var tHeart = 0f
+    private var tCross = 0f
+    private var tPuff = 0f
+    private var tOoh = 0f
+    private var tLookBias = 0f
+    private var tEyeW = 1f
 
     // nilai sekarang
     private var eyeH = 1f
@@ -61,6 +71,11 @@ class RobotFace(ctx: Context, private val compact: Boolean) : View(ctx) {
     private var blush = 0f
     private var shake = 0f
     private var color = CYAN
+    private var heart = 0f
+    private var cross = 0f
+    private var puff = 0f
+    private var ooh = 0f
+    private var eyeWs = 1f
     private var mOpen = 0f
 
     // dinamika
@@ -74,6 +89,8 @@ class RobotFace(ctx: Context, private val compact: Boolean) : View(ctx) {
     private var look = 0f
     private var lookTarget = 0f
     private var lookWait = 1.5f
+    private var gestT = 0f
+    private var gestKind = 0
 
     // makan / minum
     private var itemKind = 0
@@ -87,10 +104,13 @@ class RobotFace(ctx: Context, private val compact: Boolean) : View(ctx) {
 
     private fun target(
         eyeH: Float, arc: Float, lid: Float, mouth: Float, tongue: Float,
-        tear: Float, hands: Float, blush: Float, shake: Float, color: Int
+        tear: Float, hands: Float, blush: Float, shake: Float, color: Int,
+        heart: Float = 0f, cross: Float = 0f, puff: Float = 0f, ooh: Float = 0f,
+        lookBias: Float = 0f, eyeW: Float = 1f
     ) {
         tEyeH = eyeH; tArc = arc; tLid = lid; tMouth = mouth; tTongue = tongue
         tTear = tear; tHands = hands; tBlush = blush; tShake = shake; tColor = color
+        tHeart = heart; tCross = cross; tPuff = puff; tOoh = ooh; tLookBias = lookBias; tEyeW = eyeW
     }
 
     fun setMood(m: Mood) {
@@ -106,14 +126,27 @@ class RobotFace(ctx: Context, private val compact: Boolean) : View(ctx) {
             Mood.NGANTUK -> target(0.14f, 0f, 0f, 0f, 0f, 0f, -0.3f, 0f, 0f, DIM)
             Mood.HAUS -> target(0.7f, 0f, 0.45f, -0.2f, 1f, 0f, -0.5f, 0f, 0f, PALE)
             Mood.LAPAR -> target(0.9f, 0f, 0.35f, -0.4f, 0f, 0f, -0.2f, 0f, 0f, ORANGE)
+            Mood.NGAMBEK -> target(0.4f, 0f, 0.3f, -0.6f, 0f, 0f, 0f, 0.4f, 0f, GRAY,
+                cross = 1f, puff = 1f, lookBias = -0.9f)
+            Mood.CINTA -> target(1f, 0f, 0f, 1f, 0f, 0f, 1f, 1f, 0f, LOVE, heart = 1f)
+            Mood.TERKEJUT -> target(1.3f, 0f, 0f, 0f, 0f, 0f, 0.6f, 0f, 0.4f, YELLOW,
+                ooh = 1f, eyeW = 1.2f)
+            Mood.BOSAN -> target(0.5f, 0f, 0.25f, -0.1f, 0f, 0f, -0.2f, 0f, 0f, DIM2, lookBias = 0.6f)
         }
         if (init) {
             eyeH = tEyeH; arc = tArc; lid = tLid; mouth = tMouth; tongue = tTongue
             tear = tTear; hands = tHands; blush = tBlush; shake = tShake; color = tColor
+            heart = tHeart; cross = tCross; puff = tPuff; ooh = tOoh; eyeWs = tEyeW
         } else {
             popV = 5f
         }
         invalidate()
+    }
+
+    /** 1 = mengangguk, 2 = menggeleng. */
+    fun gesture(kind: Int) {
+        gestKind = kind
+        gestT = 1f
     }
 
     fun feed(kind: Int, cb: () -> Unit) {
@@ -125,7 +158,7 @@ class RobotFace(ctx: Context, private val compact: Boolean) : View(ctx) {
     }
 
     // =====================================================
-    //  langkah animasi (pegas / eksponensial)
+    //  langkah animasi
     // =====================================================
     private fun ap(cur: Float, tgt: Float, k: Float, dt: Float) = cur + (tgt - cur) * (1f - exp(-k * dt))
 
@@ -147,9 +180,15 @@ class RobotFace(ctx: Context, private val compact: Boolean) : View(ctx) {
         hands = ap(hands, tHands, 9f, dt)
         blush = ap(blush, tBlush, 8f, dt)
         shake = ap(shake, tShake, 10f, dt)
+        heart = ap(heart, tHeart, 12f, dt)
+        cross = ap(cross, tCross, 10f, dt)
+        puff = ap(puff, tPuff, 10f, dt)
+        ooh = ap(ooh, tOoh, 14f, dt)
+        eyeWs = ap(eyeWs, tEyeW, 12f, dt)
         color = mix(color, tColor, 1f - exp(-10f * dt))
         popV += (-260f * pop - 16f * popV) * dt
         pop += popV * dt
+        if (gestT > 0f) gestT = maxOf(0f, gestT - dt)
 
         // kedip
         blinkWait -= dt
@@ -172,8 +211,8 @@ class RobotFace(ctx: Context, private val compact: Boolean) : View(ctx) {
             lookTarget = (Math.random().toFloat() - 0.5f) * 0.7f
             lookWait = 1.4f + Math.random().toFloat() * 2.4f
         }
-        val lt = if (thinking) sin(time * 3f) * 0.7f else if (talking) lookTarget * 0.3f else lookTarget
-        look = ap(look, lt, 5f, dt)
+        val base = if (thinking) sin(time * 3f) * 0.7f else if (talking) lookTarget * 0.3f else lookTarget
+        look = ap(look, base + tLookBias, 5f, dt)
 
         // makan / minum
         var chewOpen = 0f
@@ -199,7 +238,8 @@ class RobotFace(ctx: Context, private val compact: Boolean) : View(ctx) {
             }
         }
         val talk = if (talking) 0.3f + 0.7f * abs(sin(time * 15f)) else 0f
-        mOpen = ap(mOpen, maxOf(talk, chewOpen), 20f, dt)
+        val yawn = if (mood == Mood.BOSAN) maxOf(0f, sin(time * 1.1f)) * 0.8f else 0f
+        mOpen = ap(mOpen, maxOf(maxOf(talk, chewOpen), maxOf(ooh * 0.75f, yawn)), 20f, dt)
     }
 
     // =====================================================
@@ -219,13 +259,26 @@ class RobotFace(ctx: Context, private val compact: Boolean) : View(ctx) {
         }
     }
 
-    private fun drawEye(c: Canvas, cx: Float, cy: Float, ew: Float, eh: Float, left: Boolean) {
+    private fun drawHeart(c: Canvas, cx: Float, cy: Float, s: Float, alpha: Int) {
+        path.reset()
+        path.moveTo(cx, cy + s * 0.55f)
+        path.cubicTo(cx - s * 1.25f, cy - s * 0.1f, cx - s * 0.75f, cy - s * 0.95f, cx, cy - s * 0.4f)
+        path.cubicTo(cx + s * 0.75f, cy - s * 0.95f, cx + s * 1.25f, cy - s * 0.1f, cx, cy + s * 0.55f)
+        path.close()
+        p.style = Paint.Style.FILL
+        p.color = color
+        p.alpha = alpha
+        c.drawPath(path, p)
+    }
+
+    private fun drawEye(c: Canvas, cx: Float, cy: Float, ew0: Float, eh: Float, left: Boolean) {
+        val ew = ew0 * eyeWs
         val open = (eyeH * blinkOpen).coerceAtLeast(0.06f)
         val h = eh * open
         val rad = ew * 0.5f
         val g = (if (compact) 3f else 6f) * dens
-        if (arc < 0.6f) {
-            val k = 1f - arc
+        if (arc < 0.6f && heart < 0.95f) {
+            val k = (1f - arc) * (1f - heart)
             c.save()
             val top = cy - h / 2f
             val bot = cy + h / 2f
@@ -267,6 +320,9 @@ class RobotFace(ctx: Context, private val compact: Boolean) : View(ctx) {
             rect.set(cx - ew * 0.6f, cy - eh * 0.2f, cx + ew * 0.6f, cy + eh * 0.5f)
             c.drawArc(rect, 200f, 140f, false, p)
             p.style = Paint.Style.FILL
+        }
+        if (heart > 0.05f) {
+            drawHeart(c, cx, cy, ew * 0.75f * (1f + 0.08f * sin(time * 8f)), (255 * heart).toInt())
         }
     }
 
@@ -327,16 +383,19 @@ class RobotFace(ctx: Context, private val compact: Boolean) : View(ctx) {
 
     private fun drawFull(c: Canvas, w: Float, h: Float) {
         val cx = w / 2f
-        val happy = mood == Mood.SENANG
+        val happy = mood == Mood.SENANG || mood == Mood.CINTA
         val bob = sin(time * 2f) * h * 0.012f + (if (happy) -abs(sin(time * 6f)) * h * 0.03f else 0f)
         val shakeX = if (shake > 0.05f) sin(time * 40f) * h * 0.02f * shake else 0f
+        val gx = if (gestKind == 2 && gestT > 0f) sin((1f - gestT) * 22f) * h * 0.07f * gestT else 0f
+        val gy = if (gestKind == 1 && gestT > 0f) sin((1f - gestT) * 20f) * h * 0.05f * gestT else 0f
         val tilt = when (mood) {
             Mood.SEDIH -> 3f
+            Mood.NGAMBEK -> -4f
             Mood.MARAH -> sin(time * 30f) * 1.5f * shake
             else -> sin(time * 1.2f) * 1.2f
         }
         c.save()
-        c.translate(shakeX, bob)
+        c.translate(shakeX + gx, bob + gy)
         c.rotate(tilt, cx, h * 0.5f)
         val s = 1f + pop * 0.08f
         c.scale(s, s, cx, h * 0.5f)
@@ -363,7 +422,7 @@ class RobotFace(ctx: Context, private val compact: Boolean) : View(ctx) {
         drawEye(c, cx - ex + look * ew * 0.5f, ey, ew, eh, true)
         drawEye(c, cx + ex + look * ew * 0.5f, ey, ew, eh, false)
 
-        // pipi
+        // pipi merona
         if (blush > 0.05f) {
             p.style = Paint.Style.FILL
             p.color = PINK
@@ -372,6 +431,14 @@ class RobotFace(ctx: Context, private val compact: Boolean) : View(ctx) {
             c.drawOval(rect, p)
             rect.set(cx + ex * 0.75f, ey + eh * 0.55f, cx + ex * 1.35f, ey + eh * 0.85f)
             c.drawOval(rect, p)
+        }
+        // pipi menggembung (ngambek)
+        if (puff > 0.05f) {
+            p.style = Paint.Style.FILL
+            p.color = color
+            p.alpha = (70 * puff).toInt()
+            c.drawCircle(cx - ex * 1.15f, ey + eh * 0.7f, h * 0.075f * puff, p)
+            c.drawCircle(cx + ex * 1.15f, ey + eh * 0.7f, h * 0.075f * puff, p)
         }
 
         // mulut
@@ -423,6 +490,12 @@ class RobotFace(ctx: Context, private val compact: Boolean) : View(ctx) {
             p.textSize = h * 0.16f
             c.drawText("z", w * 0.76f + f * w * 0.06f, h * 0.32f - f * h * 0.2f, p)
         }
+        if (mood == Mood.NGAMBEK) {
+            p.color = color
+            p.alpha = 230
+            p.textSize = h * 0.13f
+            c.drawText("hmph!", w * 0.70f, h * 0.20f + sin(time * 3f) * h * 0.01f, p)
+        }
         if (thinking) {
             p.color = color
             for (i in 0 until 3) {
@@ -430,21 +503,45 @@ class RobotFace(ctx: Context, private val compact: Boolean) : View(ctx) {
                 c.drawCircle(w * 0.70f + i * h * 0.07f, h * 0.10f + sin(time * 6f + i) * h * 0.02f, h * 0.02f, p)
             }
         }
+        // tanda marah
+        if (mood == Mood.MARAH) {
+            p.style = Paint.Style.STROKE
+            p.strokeWidth = 2.4f * dens
+            p.strokeCap = Paint.Cap.ROUND
+            p.color = RED
+            p.alpha = 210
+            val ax = w * 0.80f
+            val ay = h * 0.18f
+            val r = h * 0.045f
+            c.drawLine(ax - r, ay - r * 0.35f, ax + r, ay - r * 0.35f, p)
+            c.drawLine(ax - r, ay + r * 0.35f, ax + r, ay + r * 0.35f, p)
+            c.drawLine(ax - r * 0.35f, ay - r, ax - r * 0.35f, ay + r, p)
+            c.drawLine(ax + r * 0.35f, ay - r, ax + r * 0.35f, ay + r, p)
+        }
 
         // tangan
-        val hy = h * 0.90f - hands * h * 0.32f
-        val hx = if (shake > 0.05f) sin(time * 35f) * h * 0.02f else 0f
         p.style = Paint.Style.STROKE
         p.strokeWidth = 3f * dens
         p.strokeCap = Paint.Cap.ROUND
         p.color = color
-        p.alpha = 160
-        c.drawLine(w * 0.14f, h * 0.99f, w * 0.08f + hx, hy, p)
-        c.drawLine(w * 0.86f, h * 0.99f, w * 0.92f - hx, hy, p)
-        p.style = Paint.Style.FILL
-        p.alpha = 220
-        c.drawCircle(w * 0.08f + hx, hy, h * 0.05f, p)
-        c.drawCircle(w * 0.92f - hx, hy, h * 0.05f, p)
+        if (cross < 0.5f) {
+            val hy = h * 0.90f - hands * h * 0.32f
+            val hx = if (shake > 0.05f) sin(time * 35f) * h * 0.02f else 0f
+            p.alpha = 160
+            c.drawLine(w * 0.14f, h * 0.99f, w * 0.08f + hx, hy, p)
+            c.drawLine(w * 0.86f, h * 0.99f, w * 0.92f - hx, hy, p)
+            p.style = Paint.Style.FILL
+            p.alpha = 220
+            c.drawCircle(w * 0.08f + hx, hy, h * 0.05f, p)
+            c.drawCircle(w * 0.92f - hx, hy, h * 0.05f, p)
+        }
+        if (cross > 0.05f) {
+            p.style = Paint.Style.STROKE
+            p.strokeWidth = 3.2f * dens
+            p.alpha = (200 * cross).toInt()
+            c.drawLine(w * 0.30f, h * 0.97f, w * 0.70f, h * 0.84f, p)
+            c.drawLine(w * 0.70f, h * 0.97f, w * 0.30f, h * 0.84f, p)
+        }
 
         // cincin mendengarkan
         if (listening) {
